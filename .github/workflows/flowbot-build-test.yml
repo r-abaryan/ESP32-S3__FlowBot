@@ -1,0 +1,29 @@
+name: FlowBot Build Test
+
+on:
+  push:
+    branches:
+      - flowbot/ca3634df/build-test
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write test file
+        run: |
+          printf 'FlowBot build test file\nbranch: flowbot/ca3634df/build-test\nThis file was written by the Write test file step.\n' > build-test.txt
+          cat build-test.txt
+
+      - name: Upload build file
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-test-file
+          path: build-test.txt
+
+      - name: Check
+        run: |
+          echo "::error::Intentional failure in Check step for FlowBot build test"
+          exit 1
