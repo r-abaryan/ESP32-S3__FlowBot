@@ -25,5 +25,6 @@ jobs:
 
       - name: Check
         run: |
-          echo "::error::Intentional failure in Check step for FlowBot build test"
-          exit 1
+          test -s build-test.txt
+          echo "Check passed: build-test.txt exists and is not empty"
+          cat build-test.txt
