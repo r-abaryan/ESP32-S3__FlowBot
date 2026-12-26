@@ -1,0 +1,37 @@
+# Roadmap
+
+## 1. Repository foundation — done (local)
+- [x] Modular structure: shared core (`include/`, `src/`), simulator, mock backend, firmware skeleton, tests
+- [x] `README.md`, `AGENTS.md`, `ROADMAP.md`, `STATUS.md`, `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/BOARD.md`
+- [x] GitHub Actions CI (host build + tests + headless renders) — `.github/workflows/ci.yml`
+- [ ] Push to GitHub repo once connected/confirmed; enable CI on the remote
+
+## 2. Virtual FlowBot — done (host-verified), polish next
+- [x] Expressive eyes/blinking/gaze/tilt/brow/mouth; states idle, listening, thinking, speaking, approval, success, error
+- [x] Smooth `dt_ms` transitions; rectangle-style; responsive independent of networking
+- [x] Simulated touchscreen: mouse state buttons, HOLD TO TALK, AUTO DEMO; keyboard Space/1-7/D/Esc
+- [x] Headless stills (`--headless`, `--portrait` = 240x320 board resolution) + PPM→PNG
+- [ ] Polish: make idle vs listening more distinct at a glance (planned look pass)
+- [ ] LVGL view mapping `fb_face_params_t` (device renderer; design in ARCHITECTURE.md)
+
+## 3. FlowSynt integration — mock done, real service pending
+- [x] Protocol v1 contract (`docs/API.md`, `protocol.h`) + mock backend: pairing, refresh, status, agent, voice sessions/transcribe, tasks, notifications, approvals (409 on re-decide), WebSocket push
+- [ ] Real FlowSynt base URL/auth/audio format with platform team (API.md open items)
+- [ ] Device HTTPS/WSS client + token refresh/reconnect (after board verification)
+
+## 4. Voice & touchscreen — simulated now, hardware next
+- [x] Push-to-talk simulation (hold button/Space → listening), speaking mouth from audio level + built-in cadence
+- [ ] Mic/speaker streaming, buffering, playback interruption (barge-in) — needs board audio facts
+- [ ] Wake-word evaluation (push-to-talk assumed for first hardware slice)
+- [ ] Touch UI: settings, pairing flow, approval Approve/Deny
+
+## 5. Security & reliability — designed, implement on hardware pass
+- [ ] Credential storage (NVS/secure), TLS verification, token rotation
+- [ ] Watchdogs (face/net tasks), reconnect backoff
+- [ ] OTA dual-bank + rollback (partitions already defined; updater not yet implemented)
+
+## 6. Hardware readiness — board arriving ~2026-12-25 + ~1 week
+- [x] Board profile recorded (`docs/BOARD.md`); 240x320 portrait simulator mode
+- [ ] On arrival: complete BOARD.md checklist; run vendor display/touch example unmodified
+- [ ] Implement `fb_display`/`fb_touch`/`fb_audio`/`fb_power` behind ARCHITECTURE.md interfaces; pin ESP-IDF/LVGL versions
+- [ ] First on-device face at 30-60 FPS; then voice path end-to-end against mock, then real FlowSynt

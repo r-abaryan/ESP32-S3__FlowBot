@@ -57,6 +57,8 @@ for f in build/shots/*.ppm; do python3 scripts/ppm2png.py "$f" "${f%.ppm}.png"; 
 
 Interactive controls: click state buttons / `HOLD TO TALK` / `AUTO DEMO` / `QUIT`; keyboard `Space` = push-to-talk (hold), `1`-`7` = states, `D` = auto demo, `Esc`/`Q` = quit.
 
+`--size`, `--portrait`, `--width`/`--height`, and `--out` apply to headless stills only; interactive mode uses a fixed 480x640 window and rejects those flags with a usage error.
+
 ### Mock backend
 
 ```sh

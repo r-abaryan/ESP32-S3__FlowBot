@@ -1,0 +1,9 @@
+# FlowBot 16 MB flash partition table (ESP32-S3 target board, 2.8in 240x320)
+# Name,   Type, SubType, Offset,  Size,   Flags
+# Dual OTA banks with rollback; storage reserved for assets/models/logs.
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+otadata,  data, ota,     0x10000, 0x2000,
+ota_0,    app,  ota_0,   0x20000, 0x400000,
+ota_1,    app,  ota_1,   0x420000,0x400000,
+storage,  data, spiffs,  0x820000,0x7e0000,

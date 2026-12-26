@@ -1,0 +1,15 @@
+# FlowBot ESP32-S3 firmware defaults.
+# Target board: ESP32-S3 development board with 2.8-inch 240x320 portrait
+# IPS touch display (arriving ~1 week from 2026-12-25). Panel controller,
+# touch controller, GPIO pins, audio codec/mic/speaker wiring, PSRAM size
+# and power hardware are NOT yet confirmed - verify on the physical unit
+# before enabling drivers (see docs/BOARD.md). No pin assignments here.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+# 16 MB dual-OTA layout with rollback (firmware/partitions.csv)
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# Wi-Fi / networking defaults are intentionally NOT set here:
+# credentials must never be committed. Provision them at runtime
+# (see docs/API.md pairing flow and docs/ARCHITECTURE.md security).

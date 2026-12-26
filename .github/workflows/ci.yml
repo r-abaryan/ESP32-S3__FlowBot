@@ -1,0 +1,45 @@
+name: host
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libsdl2-dev python3
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic"
+      - name: Build
+        run: cmake --build build -j
+      - name: Test (face core + mock backend)
+        run: ctest --test-dir build --output-on-failure
+      - name: Render headless stills (square + board portrait 240x320)
+        run: |
+          ./build/flowbot_sim --headless --out build/shots --size 480
+          ./build/flowbot_sim --headless --out build/shots-portrait --portrait
+          for d in build/shots build/shots-portrait; do mkdir -p "$d-png"; for f in "$d"/*.ppm; do python3 scripts/ppm2png.py "$f" "$d-png/$(basename "${f%.ppm}.png")"; done; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: face-stills
+          path: |
+            build/shots-png
+            build/shots-portrait-png
+  firmware:
+    # Separate, clearly-marked job: skeleton only until ESP-IDF toolchain
+    # and the physical board are in place. Not a hardware verification.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report firmware status (skipped until idf.py + board available)
+        run: |
+          echo "ESP-IDF firmware build intentionally not run yet:"
+          echo "toolchain/board pending; see firmware/README.md and STATUS.md"
