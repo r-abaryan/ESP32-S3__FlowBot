@@ -64,32 +64,44 @@ typedef struct {
     float mouth_open, mouth_width, mouth_curve, head_tilt;
     float bg_r, bg_g, bg_b;
     float gaze_tau_ms;
+    float accent_r, accent_g, accent_b;
+    float eye_pill, eye_arc, eye_x;
+    float mouth_smile_w, mouth_dots_w, mouth_wave_w, mouth_question_w, mouth_check_w;
 } target_t;
 
 static target_t target_for(fb_state_t s) {
+    /* Accent colours follow the character sheet (docs/CHARACTER.md).
+       bg_* stays a dim version of the accent for back-compat tinting. */
     switch (s) {
-        case FB_STATE_LISTENING:
+        case FB_STATE_LISTENING: /* green pills + small smile */
             return (target_t){1.00f, 1.15f, 0.30f, 0.10f, 0.08f, 0.40f, 0.10f, 0.08f,
-                              0.05f, 0.16f, 0.18f, 120.0f};
-        case FB_STATE_THINKING:
+                              0.03f, 0.09f, 0.05f, 120.0f,
+                              0.29f, 0.87f, 0.50f, 1, 0, 0, 1, 0, 0, 0, 0};
+        case FB_STATE_THINKING: /* purple pills + three dots */
             return (target_t){0.55f, 0.85f, 0.15f, 0.30f, 0.10f, 0.30f, -0.10f, -0.15f,
-                              0.12f, 0.09f, 0.18f, 200.0f};
-        case FB_STATE_SPEAKING:
+                              0.06f, 0.05f, 0.09f, 200.0f,
+                              0.65f, 0.55f, 0.98f, 1, 0, 0, 0, 1, 0, 0, 0};
+        case FB_STATE_SPEAKING: /* cyan happy arcs + waveform */
             return (target_t){0.90f, 1.05f, 0.15f, 0.00f, 0.30f, 0.55f, 0.25f, 0.05f,
-                              0.06f, 0.12f, 0.22f, 100.0f};
-        case FB_STATE_APPROVAL:
+                              0.03f, 0.06f, 0.11f, 100.0f,
+                              0.13f, 0.83f, 0.93f, 0, 1, 0, 0, 0, 1, 0, 0};
+        case FB_STATE_APPROVAL: /* amber pills + "?" */
             return (target_t){0.95f, 1.20f, 0.60f, 0.20f, 0.12f, 0.70f, 0.30f, 0.20f,
-                              0.22f, 0.16f, 0.06f, 150.0f};
-        case FB_STATE_SUCCESS:
+                              0.11f, 0.08f, 0.03f, 150.0f,
+                              0.98f, 0.75f, 0.14f, 1, 0, 0, 0, 0, 0, 1, 0};
+        case FB_STATE_SUCCESS: /* green happy arcs + check */
             return (target_t){0.75f, 1.10f, 0.40f, 0.00f, 0.25f, 0.80f, 0.90f, 0.00f,
-                              0.06f, 0.20f, 0.10f, 150.0f};
-        case FB_STATE_ERROR:
+                              0.03f, 0.10f, 0.05f, 150.0f,
+                              0.29f, 0.87f, 0.50f, 0, 1, 0, 0, 0, 0, 0, 1};
+        case FB_STATE_ERROR: /* red x-eyes + frown (added in sheet style) */
             return (target_t){0.90f, 0.80f, -0.60f, -0.70f, 0.15f, 0.40f, -0.80f, -0.10f,
-                              0.22f, 0.07f, 0.07f, 150.0f};
+                              0.11f, 0.04f, 0.04f, 150.0f,
+                              0.97f, 0.44f, 0.44f, 0, 0, 1, 1, 0, 0, 0, 0};
         case FB_STATE_IDLE:
-        default:
+        default: /* cyan pills + smile */
             return (target_t){0.85f, 1.00f, 0.00f, 0.00f, 0.05f, 0.50f, 0.15f, 0.00f,
-                              0.07f, 0.09f, 0.14f, 250.0f};
+                              0.04f, 0.05f, 0.07f, 250.0f,
+                              0.13f, 0.83f, 0.93f, 1, 0, 0, 1, 0, 0, 0, 0};
     }
 }
 
@@ -119,6 +131,18 @@ void fb_face_init(fb_face_t *face, const fb_config_t *config) {
     face->params.bg_r = t.bg_r;
     face->params.bg_g = t.bg_g;
     face->params.bg_b = t.bg_b;
+    face->params.accent_r = t.accent_r;
+    face->params.accent_g = t.accent_g;
+    face->params.accent_b = t.accent_b;
+    face->params.eye_pill = t.eye_pill;
+    face->params.eye_arc = t.eye_arc;
+    face->params.eye_x = t.eye_x;
+    face->params.mouth_smile_w = t.mouth_smile_w;
+    face->params.mouth_dots_w = t.mouth_dots_w;
+    face->params.mouth_wave_w = t.mouth_wave_w;
+    face->params.mouth_question_w = t.mouth_question_w;
+    face->params.mouth_check_w = t.mouth_check_w;
+    face->params.head_tilt = t.head_tilt;
 }
 
 void fb_face_set_state(fb_face_t *face, fb_state_t state) {
@@ -262,5 +286,16 @@ void fb_face_update(fb_face_t *face, uint32_t dt_ms, float audio_level) {
     p->bg_r = smooth(p->bg_r, tg.bg_r, dt_ms, 250.0f);
     p->bg_g = smooth(p->bg_g, tg.bg_g, dt_ms, 250.0f);
     p->bg_b = smooth(p->bg_b, tg.bg_b, dt_ms, 250.0f);
+    p->accent_r = smooth(p->accent_r, tg.accent_r, dt_ms, 250.0f);
+    p->accent_g = smooth(p->accent_g, tg.accent_g, dt_ms, 250.0f);
+    p->accent_b = smooth(p->accent_b, tg.accent_b, dt_ms, 250.0f);
+    p->eye_pill = smooth(p->eye_pill, tg.eye_pill, dt_ms, 180.0f);
+    p->eye_arc = smooth(p->eye_arc, tg.eye_arc, dt_ms, 180.0f);
+    p->eye_x = smooth(p->eye_x, tg.eye_x, dt_ms, 180.0f);
+    p->mouth_smile_w = smooth(p->mouth_smile_w, tg.mouth_smile_w, dt_ms, 180.0f);
+    p->mouth_dots_w = smooth(p->mouth_dots_w, tg.mouth_dots_w, dt_ms, 180.0f);
+    p->mouth_wave_w = smooth(p->mouth_wave_w, tg.mouth_wave_w, dt_ms, 180.0f);
+    p->mouth_question_w = smooth(p->mouth_question_w, tg.mouth_question_w, dt_ms, 180.0f);
+    p->mouth_check_w = smooth(p->mouth_check_w, tg.mouth_check_w, dt_ms, 180.0f);
     p->eye_open_effective = clampf(p->eye_openness * p->blink_factor, 0.0f, 1.0f);
 }

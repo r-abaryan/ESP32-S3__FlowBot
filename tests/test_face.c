@@ -210,6 +210,47 @@ static void mean_rgb(const fb_framebuffer_t *fb, double out[3]) {
     out[0] = s[0] / n; out[1] = s[1] / n; out[2] = s[2] / n;
 }
 
+
+static void test_glyph_targets(void) {
+    /* Character-sheet glyphs: settle each state and check dominant
+       eye/mouth weights + accent colour dominance (docs/CHARACTER.md). */
+    static const struct { fb_state_t s; const char *n;
+        float er,eg,eb; } accents[] = {
+        {FB_STATE_IDLE, "idle cyan", 0,0,1},
+        {FB_STATE_LISTENING, "listening green", 0,1,0},
+        {FB_STATE_THINKING, "thinking lilac", 0,0,1},
+        {FB_STATE_SPEAKING, "speaking cyan", 0,0,1},
+        {FB_STATE_APPROVAL, "approval amber", 1,0,0},
+        {FB_STATE_SUCCESS, "success green", 0,1,0},
+        {FB_STATE_ERROR, "error red", 1,0,0},
+    };
+    for (unsigned i=0;i<sizeof(accents)/sizeof(accents[0]);i++){
+        fb_face_t f; fb_face_init(&f,NULL);
+        fb_face_set_state(&f,accents[i].s);
+        run_for(&f,4000,16,0.5f);
+        const fb_face_params_t *pp=&f.params;
+        CHECK(pp->eye_pill+pp->eye_arc+pp->eye_x>0.8f, accents[i].n);
+        CHECK(fabsf(pp->mouth_smile_w+pp->mouth_dots_w+pp->mouth_wave_w+pp->mouth_question_w+pp->mouth_check_w-1.0f)<0.25f, accents[i].n);
+        if(accents[i].eg>0.5f) CHECK(pp->accent_g>pp->accent_r && pp->accent_g>pp->accent_b, accents[i].n);
+        if(accents[i].er>0.5f && accents[i].s==FB_STATE_ERROR) CHECK(pp->accent_r>pp->accent_g && pp->accent_r>pp->accent_b, accents[i].n);
+        if(accents[i].er>0.5f && accents[i].s==FB_STATE_APPROVAL) CHECK(pp->accent_r>pp->accent_g && pp->accent_g>pp->accent_b, accents[i].n);
+        if(accents[i].eb>0.5f && accents[i].s==FB_STATE_THINKING) CHECK(pp->accent_b>pp->accent_g && pp->accent_r>pp->accent_g, accents[i].n);
+        if(accents[i].s==FB_STATE_ERROR) CHECK(pp->mouth_curve< -0.2f, "error frown");
+    }
+    /* Dominant glyph per state */
+    struct {fb_state_t s; int eye; int mouth;} cases[]={
+        {FB_STATE_IDLE,0,0},{FB_STATE_LISTENING,0,0},{FB_STATE_THINKING,0,1},
+        {FB_STATE_SPEAKING,1,2},{FB_STATE_APPROVAL,0,3},{FB_STATE_SUCCESS,1,4},{FB_STATE_ERROR,2,0}};
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++){
+        fb_face_t f; fb_face_init(&f,NULL); fb_face_set_state(&f,cases[i].s); run_for(&f,4000,16,0.5f);
+        float eyes[3]={f.params.eye_pill,f.params.eye_arc,f.params.eye_x};
+        float mouths[5]={f.params.mouth_smile_w,f.params.mouth_dots_w,f.params.mouth_wave_w,f.params.mouth_question_w,f.params.mouth_check_w};
+        int be=0,bm=0; for(int k=1;k<3;k++) if(eyes[k]>eyes[be]) be=k; for(int k=1;k<5;k++) if(mouths[k]>mouths[bm]) bm=k;
+        CHECK(be==cases[i].eye, "dominant eye glyph per state");
+        CHECK(bm==cases[i].mouth, "dominant mouth glyph per state");
+    }
+}
+
 static void test_render(void) {
     fb_framebuffer_t fb;
     CHECK(fb_framebuffer_init(&fb, 240, 320), "framebuffer alloc");
@@ -252,6 +293,7 @@ int main(void) {
     test_speaking_mouth();
     test_determinism_and_framerate();
     test_robustness();
+    test_glyph_targets();
     test_render();
     printf("%d checks, %d failures\n", checks, failures);
     if (failures == 0) printf("ALL TESTS PASSED\n");

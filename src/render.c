@@ -1,7 +1,11 @@
 /*
  * Software renderer - see include/flowbot/render.h.
- * Draws an expressive, glowing-eye face onto an RGB888 framebuffer.
- * On the ESP32-S3 the LVGL view consumes the same fb_face_params_t.
+ *
+ * Draws the canonical FlowBot character sheet (docs/CHARACTER.md): flat
+ * neon glyphs directly on the plain full-screen background (eyes and
+ * mouth only - no head plate). The ESP32-S3 LVGL view and the SDL2
+ * simulator both consume the same fb_face_params_t; this RGB888
+ * framebuffer renderer is the shared, testable implementation.
  */
 #include "flowbot/render.h"
 
@@ -16,6 +20,7 @@ static uint8_t to_u8(float v) {
     v = clampf(v, 0.0f, 1.0f);
     return (uint8_t)(v * 255.0f + 0.5f);
 }
+static float weight(float v) { return clampf(v, 0.0f, 1.0f); }
 
 bool fb_framebuffer_init(fb_framebuffer_t *fb, int width, int height) {
     if (!fb || width <= 0 || height <= 0) return false;
@@ -75,14 +80,13 @@ static void draw_ellipse(fb_framebuffer_t *fb, float cx, float cy,
             float d = dx * dx + dy * dy;
             if (d <= 1.0f) {
                 blend_pixel(fb, x, y, r, g, b, alpha);
-            } else if (d < 1.25f) { /* soft edge */
+            } else if (d < 1.25f) {
                 blend_pixel(fb, x, y, r, g, b, alpha * (1.25f - d) / 0.25f);
             }
         }
     }
 }
 
-/* Thick line segment (for brows / mouth stroke). */
 static void draw_line(fb_framebuffer_t *fb, float x0, float y0, float x1, float y1,
                       float thick, uint8_t r, uint8_t g, uint8_t b, float alpha) {
     float len = hypotf(x1 - x0, y1 - y0);
@@ -102,98 +106,165 @@ static void draw_line(fb_framebuffer_t *fb, float x0, float y0, float x1, float 
     }
 }
 
+/* Elliptical arc stroke. Angles in degrees, y-down screen coordinates:
+ * 0 = +x, 90 = down, 180 = -x, 270 = up. */
+static void draw_arc(fb_framebuffer_t *fb, float cx, float cy, float rx, float ry,
+                     float a0_deg, float a1_deg, float thick,
+                     uint8_t r, uint8_t g, uint8_t b, float alpha) {
+    const float deg2rad = 3.14159265f / 180.0f;
+    int steps = 40;
+    float px = cx + rx * cosf(a0_deg * deg2rad);
+    float py = cy + ry * sinf(a0_deg * deg2rad);
+    for (int i = 1; i <= steps; i++) {
+        float a = (a0_deg + (a1_deg - a0_deg) * (float)i / (float)steps) * deg2rad;
+        float x = cx + rx * cosf(a), y = cy + ry * sinf(a);
+        draw_line(fb, px, py, x, y, thick, r, g, b, alpha);
+        px = x; py = y;
+    }
+}
+
+/* Rounded vertical bar; ry controls height (used for blink squashing). */
+static void draw_pill(fb_framebuffer_t *fb, float cx, float cy,
+                      float rx, float ry,
+                      uint8_t r, uint8_t g, uint8_t b, float alpha) {
+    if (ry < rx) ry = rx; /* never flatter than a dot */
+    draw_ellipse(fb, cx, cy, rx, ry, r, g, b, alpha);
+}
+
 void fb_render_face(fb_framebuffer_t *fb, const fb_face_params_t *p,
                     const fb_config_t *config) {
     if (!fb || !fb->pixels || !p || !config) return;
     int W = fb->width, H = fb->height;
     float min_dim = (float)(W < H ? W : H);
+    float cx = W * 0.5f, cy = H * 0.5f;
 
-    /* Background: vertical gradient from state tint. */
+    /* Background: dark slate, subtly tinted by the state. */
     for (int y = 0; y < H; y++) {
         float f = (float)y / (float)(H > 1 ? H - 1 : 1);
-        float mul = 1.25f - 0.55f * f;
-        uint8_t r = to_u8(p->bg_r * mul), g = to_u8(p->bg_g * mul), b = to_u8(p->bg_b * mul);
+        float mul = 1.18f - 0.45f * f;
+        uint8_t r = to_u8(p->bg_r * mul * 0.55f + 0.035f);
+        uint8_t g = to_u8(p->bg_g * mul * 0.55f + 0.045f);
+        uint8_t b = to_u8(p->bg_b * mul * 0.55f + 0.070f);
         uint8_t *row = fb->pixels + (size_t)y * (size_t)W * 3;
         for (int x = 0; x < W; x++) {
-            /* subtle vignette */
             float vx = ((float)x / (float)W - 0.5f) * 2.0f;
             float vy = (f - 0.5f) * 2.0f;
-            float vig = 1.0f - 0.25f * (vx * vx + vy * vy) * 0.5f;
+            float vig = 1.0f - 0.20f * (vx * vx + vy * vy) * 0.5f;
             row[x * 3] = (uint8_t)(r * vig);
             row[x * 3 + 1] = (uint8_t)(g * vig);
             row[x * 3 + 2] = (uint8_t)(b * vig);
         }
     }
 
-    /* Soft centre glow behind the face. */
-    draw_ellipse(fb, W * 0.5f, H * 0.44f, min_dim * 0.34f, min_dim * 0.30f,
-                 to_u8(p->bg_r * 2.2f), to_u8(p->bg_g * 2.0f), to_u8(p->bg_b * 2.4f), 0.35f);
+    /* No head plate: glyphs sit directly on the background (owner feedback). */
+
+    /* Flat neon accent colour (falls back to configured iris colour). */
+    uint8_t ar = config->eye_r, ag = config->eye_g, ab = config->eye_b;
+    if (p->accent_r + p->accent_g + p->accent_b > 0.03f) {
+        ar = to_u8(p->accent_r); ag = to_u8(p->accent_g); ab = to_u8(p->accent_b);
+    }
 
     float eye_size = config->eye_size > 0 ? config->eye_size : 1.0f;
     float spacing = config->eye_spacing > 0 ? config->eye_spacing : 1.0f;
-    float tilt = p->head_tilt;
-    float eye_y = H * 0.40f - tilt * min_dim * 0.04f;
-    float eye_r = min_dim * 0.105f * eye_size;          /* eye rx */
-    float eye_rx = eye_r;
-    float eye_ry_full = eye_r * 1.25f;
+    float tilt = clampf(p->head_tilt, -1.0f, 1.0f);
     float open = clampf(p->eye_open_effective, 0.0f, 1.0f);
-    float eye_ry = eye_ry_full * (0.06f + 0.94f * open);
-    float gap = min_dim * 0.155f * spacing;             /* centre offset */
-    float centres[2] = {W * 0.5f - gap, W * 0.5f + gap};
+    float gap = min_dim * 0.205f * spacing;
+    float eye_y = H * 0.38f;
+    float thick = min_dim * 0.038f * eye_size;
+    if (thick < 1.5f) thick = 1.5f;
 
-    uint8_t ir = config->eye_r, ig = config->eye_g, ib = config->eye_b;
+    float w_pill = weight(p->eye_pill);
+    float w_arc = weight(p->eye_arc);
+    float w_x = weight(p->eye_x);
+    if (w_pill + w_arc + w_x < 0.01f) w_pill = 1.0f; /* legacy/default face */
 
     for (int side = 0; side < 2; side++) {
-        float cx = centres[side];
-        float cy = eye_y + (side == 0 ? -tilt : tilt) * min_dim * 0.05f;
-        float gx = p->gaze_x * eye_rx * 0.45f;
-        float gy = p->gaze_y * eye_ry_full * 0.35f;
+        float ex = cx + (side == 0 ? -gap : gap) + p->gaze_x * min_dim * 0.018f;
+        float ey = eye_y + (side == 0 ? -tilt : tilt) * min_dim * 0.02f
+                   + p->gaze_y * min_dim * 0.012f;
 
-        /* Sclera (soft off-white), then iris glow, pupil, highlight. */
-        draw_ellipse(fb, cx, cy, eye_rx, eye_ry, 235, 240, 245, 0.92f);
-        draw_ellipse(fb, cx + gx, cy + gy, eye_rx * 0.62f * p->pupil_scale,
-                     eye_ry * 0.62f * p->pupil_scale, ir, ig, ib, 1.0f);
-        draw_ellipse(fb, cx + gx, cy + gy, eye_rx * 0.34f * p->pupil_scale,
-                     eye_ry * 0.34f * p->pupil_scale, 12, 16, 24, 1.0f);
-        draw_ellipse(fb, cx + gx - eye_rx * 0.14f, cy + gy - eye_ry * 0.18f,
-                     eye_rx * 0.13f, eye_ry * 0.13f, 255, 255, 255, 0.95f);
-        /* Closed-eye lid line when blinking/shut. */
-        if (open < 0.25f) {
-            draw_line(fb, cx - eye_rx * 0.8f, cy, cx + eye_rx * 0.8f, cy,
-                      min_dim * 0.018f, ir, ig, ib, 0.9f);
+        if (w_pill > 0.01f) {
+            float rx = min_dim * 0.062f * eye_size;
+            float ry_full = min_dim * (0.145f + 0.045f * clampf(p->pupil_scale, 0.0f, 1.5f)) * eye_size;
+            float ry = ry_full * (0.10f + 0.90f * open);
+            draw_ellipse(fb, ex, ey, rx * 2.1f, ry * 1.25f, ar, ag, ab, 0.16f * w_pill);
+            draw_pill(fb, ex, ey, rx, ry, ar, ag, ab, w_pill);
         }
-
-        /* Brow: inner end rises with brow_angle>0 (worried), drops if <0. */
-        float brow_len = eye_rx * 1.15f;
-        float raise = -p->brow_raise * min_dim * 0.045f; /* +raise = higher on screen */
-        float inner_dy = -p->brow_angle * min_dim * 0.035f;
-        float outer_dy = inner_dy * -0.4f;
-        float bx = cx, by = cy - eye_ry_full * 1.25f + raise;
-        float in_x = (side == 0) ? bx + brow_len * 0.5f : bx - brow_len * 0.5f;
-        float out_x = (side == 0) ? bx - brow_len * 0.5f : bx + brow_len * 0.5f;
-        draw_line(fb, out_x, by + outer_dy, (out_x + in_x) * 0.5f, by + (outer_dy + inner_dy) * 0.5f - min_dim * 0.008f,
-                  min_dim * 0.022f, ir, ig, ib, 0.55f);
-        draw_line(fb, (out_x + in_x) * 0.5f, by + (outer_dy + inner_dy) * 0.5f - min_dim * 0.008f, in_x, by + inner_dy,
-                  min_dim * 0.022f, ir, ig, ib, 0.55f);
+        if (w_arc > 0.01f) { /* happy closed arc, flattens when blinking */
+            float rx = min_dim * 0.095f * eye_size;
+            float ry = min_dim * 0.078f * eye_size * (0.18f + 0.82f * open);
+            draw_arc(fb, ex, ey, rx, ry, 180.0f, 360.0f, thick, ar, ag, ab, 0.18f * w_arc);
+            draw_arc(fb, ex, ey, rx, ry, 180.0f, 360.0f, thick, ar, ag, ab, w_arc);
+        }
+        if (w_x > 0.01f) {
+            float s = min_dim * 0.080f * eye_size * (0.55f + 0.45f * open);
+            draw_line(fb, ex - s, ey - s, ex + s, ey + s, thick, ar, ag, ab, w_x);
+            draw_line(fb, ex + s, ey - s, ex - s, ey + s, thick, ar, ag, ab, w_x);
+        }
     }
 
-    /* Mouth at ~68% height. Curve bends the stroke; openness adds a dark oval. */
-    float mx = W * 0.5f + tilt * min_dim * 0.06f;
-    float my = H * 0.68f;
-    float mw = min_dim * (0.10f + 0.14f * clampf(p->mouth_width, 0, 1));
-    float curve = clampf(p->mouth_curve, -1, 1) * min_dim * 0.045f;
-    float mopen = clampf(p->mouth_open, 0, 1);
+    /* ---- Mouth glyphs ---- */
+    float mx = cx + tilt * min_dim * 0.03f;
+    float my = H * 0.66f;
+    float mrx = min_dim * (0.110f + 0.090f * clampf(p->mouth_width, 0.0f, 1.0f));
+    float curve = clampf(p->mouth_curve, -1.0f, 1.0f);
 
-    if (mopen > 0.08f) { /* open mouth cavity */
-        draw_ellipse(fb, mx, my + curve * 0.3f, mw * 0.55f, min_dim * 0.055f * mopen,
-                     20, 24, 34, 0.95f);
+    float w_smile = weight(p->mouth_smile_w);
+    float w_dots = weight(p->mouth_dots_w);
+    float w_wave = weight(p->mouth_wave_w);
+    float w_q = weight(p->mouth_question_w);
+    float w_check = weight(p->mouth_check_w);
+    if (w_smile + w_dots + w_wave + w_q + w_check < 0.01f) w_smile = 1.0f;
+
+    if (w_smile > 0.01f) {
+        float bend = min_dim * (0.018f + 0.045f * (curve < 0 ? -curve : curve));
+        if (curve >= 0.0f) { /* smile: bottom arc */
+            draw_arc(fb, mx, my - bend * 0.45f, mrx, bend, 15.0f, 165.0f,
+                     thick, ar, ag, ab, 0.18f * w_smile);
+            draw_arc(fb, mx, my - bend * 0.45f, mrx, bend, 15.0f, 165.0f,
+                     thick, ar, ag, ab, w_smile);
+        } else { /* frown: top arc */
+            draw_arc(fb, mx, my + bend * 0.45f, mrx, bend, 195.0f, 345.0f,
+                     thick, ar, ag, ab, w_smile);
+        }
     }
-    /* Smile/frown stroke as two segments through a centre point. */
-    float thick = min_dim * (0.016f + 0.010f * mopen);
-    draw_line(fb, mx - mw, my - curve * 0.4f, mx, my + curve, thick, ir, ig, ib, 0.85f);
-    draw_line(fb, mx, my + curve, mx + mw, my - curve * 0.4f, thick, ir, ig, ib, 0.85f);
-    if (p->mouth_curve > 0.55f) { /* cheek dimples on a big smile */
-        draw_ellipse(fb, mx - mw * 1.25f, my - min_dim * 0.01f, min_dim * 0.012f, min_dim * 0.012f, ir, ig, ib, 0.6f);
-        draw_ellipse(fb, mx + mw * 1.25f, my - min_dim * 0.01f, min_dim * 0.012f, min_dim * 0.012f, ir, ig, ib, 0.6f);
+    if (w_dots > 0.01f) {
+        float rad = min_dim * 0.024f;
+        float step = min_dim * 0.095f;
+        for (int i = -1; i <= 1; i++) {
+            float pulse = 0.75f + 0.25f * clampf(p->mouth_open, 0.0f, 1.0f)
+                          * (i == 0 ? 1.0f : 0.4f);
+            draw_ellipse(fb, mx + i * step, my, rad * pulse, rad * pulse,
+                         ar, ag, ab, w_dots);
+        }
+    }
+    if (w_wave > 0.01f) {
+        float level = clampf(p->mouth_open, 0.06f, 1.0f);
+        float bw2 = min_dim * 0.032f;
+        float step = min_dim * 0.082f;
+        static const float shape[5] = {0.45f, 0.85f, 1.0f, 0.8f, 0.5f};
+        for (int i = 0; i < 5; i++) {
+            float hh = min_dim * 0.085f * shape[i] * (0.30f + 0.85f * level);
+            float bx = mx + (i - 2) * step;
+            draw_ellipse(fb, bx, my, bw2 * 0.5f + thick * 0.25f, hh * 0.5f,
+                         ar, ag, ab, w_wave);
+        }
+    }
+    if (w_q > 0.01f) {
+        float qrx = min_dim * 0.055f, qry = min_dim * 0.075f;
+        draw_arc(fb, mx, my - min_dim * 0.035f, qrx, qry, 180.0f, 430.0f,
+                 thick, ar, ag, ab, w_q);
+        float ex = mx + qrx * cosf(430.0f * 3.14159265f / 180.0f);
+        float ey = my - min_dim * 0.035f + qry * sinf(430.0f * 3.14159265f / 180.0f);
+        draw_line(fb, ex, ey, mx, my + min_dim * 0.045f, thick, ar, ag, ab, w_q);
+        draw_ellipse(fb, mx, my + min_dim * 0.115f, thick * 0.55f, thick * 0.55f,
+                     ar, ag, ab, w_q);
+    }
+    if (w_check > 0.01f) {
+        float s = min_dim * 0.10f;
+        draw_line(fb, mx - s, my, mx - s * 0.35f, my + s * 0.55f,
+                  thick, ar, ag, ab, w_check);
+        draw_line(fb, mx - s * 0.35f, my + s * 0.55f, mx + s * 1.05f, my - s * 0.75f,
+                  thick, ar, ag, ab, w_check);
     }
 }

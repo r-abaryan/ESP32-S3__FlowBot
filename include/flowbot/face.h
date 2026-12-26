@@ -56,6 +56,18 @@ typedef struct {
     float mouth_curve;         /* -1 frown .. +1 smile */
     float head_tilt;           /* -1..+1 */
     float bg_r, bg_g, bg_b;    /* Background tint for the state, 0..1. */
+    /* Character-sheet glyphs (docs/CHARACTER.md): a flat neon accent colour
+     * plus morph weights renderer may cross-fade between symbols.
+     * Weights are ~0..1 and normally sum to ~1 within each group. */
+    float accent_r, accent_g, accent_b;  /* 0..1 */
+    float eye_pill;            /* upright capsule eyes (idle/listen/think/approval) */
+    float eye_arc;             /* happy closed arcs (speaking/success) */
+    float eye_x;               /* crossed eyes (error) */
+    float mouth_smile_w;       /* smile/frown arc, sign from mouth_curve */
+    float mouth_dots_w;        /* "..." thinking dots */
+    float mouth_wave_w;        /* voice waveform bars (speaking) */
+    float mouth_question_w;    /* "?" needs-approval */
+    float mouth_check_w;       /* tick task-completed */
 } fb_face_params_t;
 
 typedef struct {
