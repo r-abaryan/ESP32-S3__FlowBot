@@ -26,15 +26,30 @@
 
 #include "flowbot/face.h"
 #include "flowbot/render.h"
+#include "flowbot/voice.h"
 
-/* Interactive window is a 2x rendering of the target board's 240x320
- * portrait display (see docs/BOARD.md). The control strip below the face
- * is simulator-only; the device UI will use the full panel. */
-#define SIM_W 480
-#define SIM_H 640
-#define FACE_H 400          /* face occupies top 400 px; controls below */
-#define CTRL_Y FACE_H
-#define CTRL_H (SIM_H - FACE_H)
+/* Interactive window renders the target board's logical display scaled
+ * by an integer factor (see docs/BOARD.md). Default is the provisional
+ * 320x240 landscape panel at 2x (640x480 window); --portrait selects the
+ * 240x320 portrait profile. The control strip below the face is
+ * simulator-only; the device UI will use the full panel. */
+#define BOARD_LANDSCAPE_W 320
+#define BOARD_LANDSCAPE_H 240
+#define BOARD_PORTRAIT_W 240
+#define BOARD_PORTRAIT_H 320
+
+static int g_win_w = 640;   /* window pixels (logical * scale) */
+static int g_win_h = 480;
+static int g_face_h = 300;  /* face occupies top ~5/8; controls below */
+static int g_ctrl_y = 300;
+static int g_ctrl_h = 180;
+static int g_scale = 2;
+
+#define SIM_W g_win_w
+#define SIM_H g_win_h
+#define FACE_H g_face_h
+#define CTRL_Y g_ctrl_y
+#define CTRL_H g_ctrl_h
 
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -124,22 +139,43 @@ static const uint8_t state_rgb[FB_STATE_COUNT][3] = {
     {160, 120, 30}, {40, 150, 70},  {150, 48, 48},
 };
 
+static void sim_layout_window(int logical_w, int logical_h, int scale) {
+    if (logical_w < 64) logical_w = 64;
+    if (logical_h < 64) logical_h = 64;
+    if (scale < 1) scale = 1;
+    if (scale > 4) scale = 4;
+    g_scale = scale;
+    g_win_w = logical_w * scale;
+    g_win_h = logical_h * scale;
+    /* Face takes roughly the top 62% of the window; controls fill the rest. */
+    g_face_h = (g_win_h * 5) / 8;
+    if (g_face_h < 1) g_face_h = 1;
+    g_ctrl_y = g_face_h;
+    g_ctrl_h = g_win_h - g_face_h;
+}
+
 static void layout_controls(void) {
-    /* Portrait-friendly grid: four state buttons per row (4 + 3). */
-    const int margin = 8, gap = 6, bw_h = 30;
-    int cols = 4;
+    /* Landscape-friendly: 7 state buttons in one row when wide enough,
+     * otherwise fall back to 4 + 3 rows. Action buttons share one row. */
+    const int margin = 8, gap = 6;
+    int bw_h = CTRL_H >= 170 ? 30 : (CTRL_H / 6 > 22 ? CTRL_H / 6 : 22);
+    int cols = (SIM_W >= 560) ? FB_STATE_COUNT : 4;
     int bw = (SIM_W - margin * 2 - gap * (cols - 1)) / cols;
+    int rows = (FB_STATE_COUNT + cols - 1) / cols;
     for (int i = 0; i < FB_STATE_COUNT; i++) {
         int col = i % cols;
         int row = i / cols;
         state_btns[i] = (rect_t){margin + col * (bw + gap),
                                  CTRL_Y + 8 + row * (bw_h + gap), bw, bw_h};
     }
-    int y2 = CTRL_Y + 8 + 2 * (bw_h + gap);
+    int y2 = CTRL_Y + 8 + rows * (bw_h + gap);
+    int btn_h = CTRL_Y + CTRL_H - y2 - 28;
+    if (btn_h < 26) btn_h = 26;
+    if (btn_h > 40) btn_h = 40;
     int action_w = (SIM_W - margin * 2 - gap * 2 - 62) / 2;
-    ptt_btn  = (rect_t){margin, y2, action_w, 34};
-    demo_btn = (rect_t){margin + action_w + gap, y2, action_w, 34};
-    quit_btn = (rect_t){SIM_W - margin - 62, y2, 62, 34};
+    ptt_btn  = (rect_t){margin, y2, action_w, btn_h};
+    demo_btn = (rect_t){margin + action_w + gap, y2, action_w, btn_h};
+    quit_btn = (rect_t){SIM_W - margin - 62, y2, 62, btn_h};
 }
 
 static bool in_rect(int x, int y, rect_t r) {
@@ -188,6 +224,7 @@ typedef struct {
     bool ptt_active;
     seq_phase_t seq;
     uint64_t seq_elapsed_ms;
+    fb_voice_t voice; /* hardware-independent PTT/turn state, fed by sim mic */
 } sim_control_t;
 
 static const struct { fb_state_t state; uint32_t ms; } demo_script[] = {
@@ -201,10 +238,16 @@ static const struct { fb_state_t state; uint32_t ms; } demo_script[] = {
 static void sim_set_state(fb_face_t *face, sim_control_t *ctl, fb_state_t s) {
     ctl->seq = SEQ_NONE;
     ctl->demo_on = false;
+    fb_voice_cancel(&ctl->voice);
+    ctl->voice.thinking_ms = 1500;
+    ctl->voice.speaking_ms = 3500;
     fb_face_set_state(face, s);
 }
 
 static void sim_ptt_begin(fb_face_t *face, sim_control_t *ctl) {
+    /* Barge-in safe: starting to talk while speaking counts as an
+     * interruption in the voice machine, matching device behaviour. */
+    fb_voice_ptt_begin(&ctl->voice);
     ctl->ptt_active = true;
     ctl->demo_on = false;
     ctl->seq = SEQ_NONE;
@@ -214,15 +257,26 @@ static void sim_ptt_begin(fb_face_t *face, sim_control_t *ctl) {
 static void sim_ptt_end(fb_face_t *face, sim_control_t *ctl) {
     if (!ctl->ptt_active) return;
     ctl->ptt_active = false;
-    ctl->seq = SEQ_THINKING;
-    ctl->seq_elapsed_ms = 0;
-    fb_face_set_state(face, FB_STATE_THINKING);
+    if (fb_voice_ptt_end(&ctl->voice)) {
+        if (ctl->voice.state == FB_VOICE_THINKING) {
+            ctl->seq = SEQ_THINKING;
+            ctl->seq_elapsed_ms = 0;
+            fb_face_set_state(face, FB_STATE_THINKING);
+        } else {
+            ctl->seq = SEQ_NONE;
+            fb_face_set_state(face, FB_STATE_IDLE);
+        }
+    } else {
+        ctl->seq = SEQ_NONE;
+        fb_face_set_state(face, FB_STATE_IDLE);
+    }
 }
 
 static void sim_demo_toggle(fb_face_t *face, sim_control_t *ctl) {
     ctl->demo_on = !ctl->demo_on;
     ctl->seq = SEQ_NONE;
     ctl->ptt_active = false;
+    fb_voice_cancel(&ctl->voice);
     if (ctl->demo_on) {
         ctl->demo_idx = 0;
         ctl->demo_elapsed_ms = 0;
@@ -230,8 +284,16 @@ static void sim_demo_toggle(fb_face_t *face, sim_control_t *ctl) {
     }
 }
 
+/* Simulated microphone level while listening (no real audio input yet). */
+static float simulated_mic_level(uint64_t now_ms);
+
 static void sim_update_control(fb_face_t *face, sim_control_t *ctl, uint32_t dt_ms) {
-    if (ctl->ptt_active) return;
+    if (ctl->ptt_active) {
+        /* Keep capture timing honest while the button is held: feed a
+         * simulated 16 kHz mono tick so samples/frames advance. */
+        fb_voice_update(&ctl->voice, dt_ms, simulated_mic_level(face->time_ms));
+        return;
+    }
     if (ctl->demo_on) {
         ctl->demo_elapsed_ms += dt_ms;
         if (ctl->demo_elapsed_ms >= demo_script[ctl->demo_idx].ms) {
@@ -243,16 +305,23 @@ static void sim_update_control(fb_face_t *face, sim_control_t *ctl, uint32_t dt_
     }
     if (ctl->seq == SEQ_NONE) return;
     ctl->seq_elapsed_ms += dt_ms;
+    fb_voice_update(&ctl->voice, dt_ms,
+                    face->state == FB_STATE_SPEAKING ? 0.5f : 0.0f);
     switch (ctl->seq) {
         case SEQ_THINKING:
             if (ctl->seq_elapsed_ms >= 1500) {
                 ctl->seq = SEQ_SPEAKING; ctl->seq_elapsed_ms = 0;
+                ctl->voice.state = FB_VOICE_SPEAKING;
+                ctl->voice.elapsed_ms = 0;
                 fb_face_set_state(face, FB_STATE_SPEAKING);
             }
             break;
         case SEQ_SPEAKING:
             if (ctl->seq_elapsed_ms >= 3500) {
                 ctl->seq = SEQ_SUCCESS; ctl->seq_elapsed_ms = 0;
+                ctl->voice.state = FB_VOICE_IDLE;
+                ctl->voice.elapsed_ms = 0;
+                ctl->voice.level = 0.0f;
                 fb_face_set_state(face, FB_STATE_SUCCESS);
             }
             break;
@@ -316,7 +385,8 @@ static int run_headless(const char *out_dir, int width, int height) {
     for (int s = 0; s < (int)FB_STATE_COUNT; s++) {
         fb_face_set_state(&face, (fb_state_t)s);
         for (int i = 0; i < steps; i++) {
-            float audio = (s == FB_STATE_LISTENING) ? simulated_mic_level(face.time_ms) : 0.0f;
+            float audio = (s == FB_STATE_LISTENING || s == FB_STATE_SPEAKING)
+                            ? simulated_mic_level(face.time_ms) : 0.0f;
             fb_face_update(&face, step_ms, audio);
         }
         fb_render_face(&fb, &face.params, &face.config);
@@ -328,8 +398,10 @@ static int run_headless(const char *out_dir, int width, int height) {
         if (!write_ppm(path, &fb)) { fprintf(stderr, "write failed: %s\n", path); return 2; }
     }
 
-    /* Blink capture: run idle until the blink factor dips, then shoot. */
+    /* Blink capture: settle into idle first (weights/accent smooth over
+     * from the error state), then shoot the next blink dip. */
     fb_face_set_state(&face, FB_STATE_IDLE);
+    for (int i = 0; i < 150; i++) fb_face_update(&face, step_ms, 0.0f);
     bool shot = false;
     for (int i = 0; i < 600 && !shot; i++) {
         fb_face_update(&face, step_ms, 0.0f);
@@ -354,7 +426,8 @@ static int run_headless(const char *out_dir, int width, int height) {
 }
 
 /* ---------- interactive mode ---------- */
-static int run_interactive(void) {
+static int run_interactive(int logical_w, int logical_h, int scale) {
+    sim_layout_window(logical_w, logical_h, scale);
     layout_controls();
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr,
@@ -389,6 +462,9 @@ static int run_interactive(void) {
     fb_face_init(&face, &cfg);
     sim_control_t ctl;
     memset(&ctl, 0, sizeof(ctl));
+    fb_voice_init(&ctl.voice);
+    ctl.voice.thinking_ms = 1500;
+    ctl.voice.speaking_ms = 3500;
 
     uint8_t *rgba = (uint8_t *)malloc((size_t)SIM_W * SIM_H * 4);
     if (!rgba) return 2;
@@ -509,39 +585,56 @@ int main(int argc, char **argv) {
     const char *out_dir = "build/shots";
     int size = 480;
     int width = 0, height = 0;
+    int scale = 2;
     bool headless = false;
+    bool portrait = false;
+    bool landscape = false;
     bool size_given = false;
     bool out_given = false;
+    bool wh_given = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--headless") == 0) headless = true;
         else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) { out_given = true; out_dir = argv[++i]; }
         else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) { size_given = true; size = atoi(argv[++i]); }
-        else if (strcmp(argv[i], "--portrait") == 0) { width = 240; height = 320; }
-        else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) width = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) height = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--portrait") == 0) portrait = true;
+        else if (strcmp(argv[i], "--landscape") == 0) landscape = true;
+        else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) scale = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) { width = atoi(argv[++i]); wh_given = true; }
+        else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) { height = atoi(argv[++i]); wh_given = true; }
         else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("Usage: flowbot_sim [--headless] [--out DIR] [--size PX] "
-                   "[--portrait] [--width PX --height PX]\n");
+            printf("Usage: flowbot_sim [--headless --out DIR [--size PX | --portrait | --width PX --height PX]]\n"
+                   "                   [--portrait | --landscape] [--scale 1..4]\n"
+                   "  Interactive default: 320x240 landscape at 2x (640x480 window).\n"
+                   "  Headless default:    320x240 landscape stills.\n");
             return 0;
         } else {
             fprintf(stderr, "unknown arg: %s (try --help)\n", argv[i]);
             return 2;
         }
     }
-    if (size < 64 || size > 2048) { fprintf(stderr, "--size must be 64..2048\n"); return 2; }
-    if ((width == 0) != (height == 0)) {
-        fprintf(stderr, "--width and --height must be given together (or use --portrait)\n");
+    if (portrait && landscape) {
+        fprintf(stderr, "--portrait and --landscape are mutually exclusive\n");
         return 2;
     }
-    if (width == 0) { width = size; height = size; }
-    if (width < 64 || width > 2048 || height < 64 || height > 2048) {
+    if (scale < 1 || scale > 4) { fprintf(stderr, "--scale must be 1..4\n"); return 2; }
+    if (size < 64 || size > 2048) { fprintf(stderr, "--size must be 64..2048\n"); return 2; }
+    if (wh_given && (width < 64 || width > 2048 || height < 64 || height > 2048)) {
         fprintf(stderr, "--width/--height must be 64..2048\n");
         return 2;
     }
-    if (!headless && (size_given || out_given || width != 0 || height != 0)) {
-        fprintf(stderr, "--size/--portrait/--width/--height/--out are only for --headless mode; "
-                        "the interactive window is fixed at %dx%d\n", SIM_W, SIM_H);
+    int logical_w = landscape ? BOARD_LANDSCAPE_W
+                    : portrait ? BOARD_PORTRAIT_W : BOARD_LANDSCAPE_W;
+    int logical_h = landscape ? BOARD_LANDSCAPE_H
+                    : portrait ? BOARD_PORTRAIT_H : BOARD_LANDSCAPE_H;
+    if (headless) {
+        if (wh_given) { logical_w = width; logical_h = height; }
+        else if (size_given && !portrait && !landscape) { logical_w = size; logical_h = size; }
+        return run_headless(out_dir, logical_w, logical_h);
+    }
+    if (size_given || out_given || wh_given) {
+        fprintf(stderr, "--size/--width/--height/--out are only for --headless mode\n");
         return 2;
     }
-    return headless ? run_headless(out_dir, width, height) : run_interactive();
+    /* Interactive: logical board size scaled for the desktop window. */
+    return run_interactive(logical_w, logical_h, scale);
 }
