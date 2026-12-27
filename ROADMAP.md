@@ -31,7 +31,7 @@
 - [ ] OTA dual-bank + rollback (partitions already defined; updater not yet implemented)
 
 ## 6. Hardware readiness — board arriving ~2026-12-25 + ~1 week
-- [x] Board profile recorded (`docs/BOARD.md`); 240x320 portrait simulator mode
+- [x] ES3C28P vendor-documented profile recorded (`docs/BOARD.md`, `board_es3c28p.h`); simulator defaults 320x240 landscape, `--portrait` = native 240x320
 - [ ] On arrival: complete BOARD.md checklist; run vendor display/touch example unmodified
-- [ ] Implement `fb_display`/`fb_touch`/`fb_audio`/`fb_power` behind ARCHITECTURE.md interfaces; pin ESP-IDF/LVGL versions
+- [x] `fb_display`/`fb_touch`/`fb_audio`/`fb_power` interfaces + mock drivers (`hal.h`/`hal_mock.c`); ESP-IDF pinned v5.3.2 in CI. Real drivers + LVGL pin pending physical board
 - [ ] First on-device face at 30-60 FPS; then voice path end-to-end against mock, then real FlowSynt

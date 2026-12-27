@@ -1,47 +1,58 @@
 # STATUS.md
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ## Board target
 
-Confirmed by owner: ESP32-S3 development board with 2.8-inch 240x320 portrait IPS touch display, Wi-Fi/BT. Board arriving in ~1 week from 2026-12-25.
+Provisional **LCDWIKI ES3C28P** (owner direction 2026-12-26): ESP32-S3
+N16R8, 16 MB flash, 8 MB PSRAM, 2.8" capacitive touch, native 240x320
+portrait glass used as **320x240 landscape**, integrated mic/speaker.
+Vendor-documented controllers/pins (ILI9341V SPI, FT6336G I2C, full GPIO
+table) are recorded in `include/flowbot/board_es3c28p.h` / `docs/BOARD.md`
+as **documented, not physically verified**. No hardware has run this code.
 
-Known profile and unresolved verification items are recorded in `docs/BOARD.md`. Display/touch controllers, GPIO pins, audio codec, flash/PSRAM details, and power hardware are **not guessed**; they must be verified on arrival.
+## Verified (checked, with how)
 
-## Verified in this workspace/session
+- Host C core: `face_core` 78 checks, `voice_core` 29 checks, `hal_mock`
+  32 checks — all pass (rebuilt + run in this session with a portable
+  compiler; prior CMake/CTest runs on 2026-12-26/27 also passed).
+- Mock backend: `mock_backend` + `protocol_contract` suites pass,
+  including: Bearer-only WebSocket (`?token=` → 401), refresh-token
+  rotation/single-use, device revocation, capabilities/config round-trips,
+  and schemas/protocol-v1.schema.json validation of live payloads.
+- Simulator: default 320x240 landscape (interactive 640x480 @2x),
+  `--scale 1..4`, `--portrait`/`--landscape`, headless stills for all 7
+  states. Landscape stills visually inspected 2026-12-27: eyes+mouth
+  glyphs only, per-state colours/glyphs read correctly.
+- CI (`.github/workflows/ci.yml`): host build+`ctest` (5 suites) +
+  headless-still artifacts; ASan/UBSan host job; **pinned ESP-IDF
+  v5.3.2 esp32s3 firmware compile job** (`espressif/idf:v5.3.2` container)
+  uploading `.bin/.elf/flash_args`. Remote run result is on the branch's
+  Actions tab — compiling in CI is not hardware verification.
 
-- Clean host build succeeded in `build-refine/` using CMake Release with `-Wall -Wextra -Wpedantic` (build exit 0).
-- CTest passed 2/2:
-  - `face_core` (44 checks, 0 failures — incl. NULL/negative-state/NaN-audio guards)
-  - `mock_backend` (incl. malformed `Content-Length` / non-object JSON -> structured 400 `bad_json`)
-- Headless portrait rendering succeeded at the target board resolution: 8 frames at 240x320, producing `approval.ppm`, `error.ppm`, `idle.ppm`, `idle_blink.ppm`, `listening.ppm`, `speaking.ppm`, `success.ppm`, and `thinking.ppm`.
-- `scripts/ppm2png.py` successfully converted `build-refine/shots-portrait/idle.ppm` to a 240x320 PNG. The script is per-file (`in.ppm out.png`); README and CI were corrected accordingly.
-- Foundation documentation exists: `README.md`, `AGENTS.md`, `ROADMAP.md`, `STATUS.md`, `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/BOARD.md`, and `firmware/README.md`.
-- CI workflow exists at `.github/workflows/ci.yml` (push + pull_request, `contents: read` only, artifact upload via `actions/upload-artifact@v7`).
+## Implemented but NOT verified on hardware
 
-## Existing implementation reviewed
-
-The workspace contains the shared hardware-independent face/render/protocol core, SDL2 desktop simulator, Python mock FlowSynt backend, face-core tests, mock-backend integration tests, and an ESP32-S3 firmware skeleton with 16 MB flash / dual-OTA partition defaults.
+- ESP-IDF firmware (`firmware/`): shared core now includes voice + HAL
+  mock. Real display/touch/audio/power drivers, LVGL flush path, Wi-Fi,
+  TLS/WSS client, credential storage, OTA updater: not implemented yet.
+- `src/lvgl_view.c`: guarded (`FB_HAVE_LVGL`) LVGL view drawing the same
+  `fb_face_params_t` glyphs to RGB565. Not compiled in host CI (no LVGL
+  there) and not run on device; firmware does not define FB_HAVE_LVGL yet.
+- Real FlowSynt service: only the mock implements proposed protocol v1.
+  `schemas/protocol-v1.schema.json` is our proposal, not FlowSynt's API.
 
 ## Not verified / not claimed
 
-- ESP-IDF firmware build: **not verified** (`idf.py` absent in this environment).
-- Physical board run: **not verified** (board not yet arrived).
-- Display/touch/audio drivers and GPIO assignments: **not implemented or verified**.
-- LVGL device rendering: **not implemented or verified**.
-- Real FlowSynt service integration: **not verified**; only the mock backend implements proposed protocol v1.
-- GitHub Actions run: **pending remote CI for the foundation branch** — the workflow is at `.github/workflows/ci.yml`; a clean local build/test pass was run on 2026-12-26 before pushing (see the branch commits/builds on GitHub for the remote result).
-- Interactive SDL simulator behaviour was compiled, but this final verification used headless rendering and automated tests.
+Physical ES3C28P run, panel/touch orientation mapping, audio codec/
+levels, battery ADC scaling, frame rate on device, TLS cert handling,
+and any real FlowSynt endpoint/auth/audio format.
 
-## Immediate next steps when hardware arrives
+## Next steps
 
-1. Complete every item in `docs/BOARD.md` from the physical board/vendor docs.
-2. Get the vendor display/touch example running unmodified.
-3. Pin compatible ESP-IDF and LVGL versions.
-4. Implement display, touch, audio, and power behind the interfaces described in `docs/ARCHITECTURE.md`.
-5. Verify the shared face engine on the 240x320 panel at target frame rate.
-6. Connect the device transport to the mock backend first, then adapt to the real FlowSynt API once endpoints/auth/audio format are confirmed.
-
-## Known polish item
-
-Make `idle` vs `listening` more obviously distinct at a glance beyond the background tint.
+1. Vendor example unmodified on physical ES3C28P; confirm pin table,
+   codec part, ESP-IDF/LVGL versions; tick BOARD.md checklist.
+2. Real HAL drivers (ILI9341V SPI + FT6336G I2C + I2S audio) behind
+   `include/flowbot/hal.h`; enable `FB_HAVE_LVGL` in firmware.
+3. Transport client (HTTPS/WSS, Bearer header, refresh, backoff) against
+   the mock, then adapt to the real FlowSynt contract when approved.
+4. On-device timing: partial RGB565 flush, DMA, 30 FPS target.

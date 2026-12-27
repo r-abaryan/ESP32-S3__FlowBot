@@ -1,40 +1,66 @@
-# Target board profile
+# Target board profile — LCDWIKI ES3C28P (provisional)
 
-Confirmed 2026-12-25 by owner; board arrives in ~1 week. Everything here
-is the known profile plus explicit "verify on arrival" items — no pins,
-controllers, or part numbers are guessed.
+Owner direction (2026-12-26): use the LCDWIKI ES3C28P board profile.
+Everything below is **vendor-documented** (read from
+https://www.lcdwiki.com/2.8inch_ESP32-S3_Display on 2026-12-27) and is
+recorded in `include/flowbot/board_es3c28p.h`. **Documented ≠ physically
+verified**: no unit has run this firmware yet. Pins/controllers must be
+confirmed on the physical board before drivers trust them.
 
-## Known
+## Vendor-documented specifications
 
-- ESP32-S3 development board
-- 2.8-inch IPS touch display, **240x320 portrait** (simulator `--portrait` renders exactly this resolution)
-- Wi-Fi + Bluetooth (on-chip ESP32-S3)
-- Marketed for Arduino / LVGL GUI use (vendor listing: "ESP32-S3 Development Board with 2.8 Inch IPS Touch Display … Support WiFi BT")
+- SoC: ESP32-S3 (N16R8), dual-core LX7 @ 240 MHz max.
+- Memory: 16 MB external SPI flash, 8 MB internal OPI PSRAM.
+- Display: 2.8" IPS TFT, **ILI9341V**, 4-line SPI, native **240×320**
+  portrait, RGB565 typical (65K colours), white LED backlight.
+- Touch: capacitive, **FT6336G** over I2C, native 240×320.
+- Audio: microphone + external speaker support ("supports xiaozhi AI
+  voice chat"). **Codec part number is not stated in the vendor
+  parameters table** — unverified. I2S pins below suggest an I2S codec.
+- USB-C (power/programming), microSD slot, RGB indicator LED, expand
+  pins GPIO 2/3/14/21, 3.7 V Li-poly battery + charging circuit (5 V
+  in, 500 mA max charge current), battery ADC on GPIO9.
+- SKU: ES3C28P = touch version used here.
 
-## Verify on arrival (do not guess)
+## Vendor-documented pin table (ESP32 Pin Parameters)
 
-Record each item here + in `firmware/README.md` when the board is in hand:
+| Function | GPIO | Notes (vendor) |
+|---|---|---|
+| LCD CS | IO10 | low active |
+| LCD DC | IO46 | high=data, low=command |
+| LCD SCLK | IO12 | SPI clock |
+| LCD MOSI | IO11 | SPI write data |
+| LCD MISO | IO13 | SPI read data |
+| LCD BL | IO45 | high = backlight on |
+| Touch SDA | IO16 | I2C data (shared bus) |
+| Touch SCL | IO15 | I2C clock |
+| Touch RST | IO18 | low reset |
+| Touch INT | IO17 | low on touch event |
+| RGB LED | IO42 | single-line RGB |
+| microSD | CLK38 CMD40 D0 39 D1 41 D2 48 D3 47 | SDIO 4-bit |
+| Audio amp enable | IO1 | low = enabled |
+| I2S MCLK / BCLK / DOUT / WS / DIN | IO4 / IO5 / IO8 / IO7 / IO6 | codec interface |
+| Battery ADC | IO9 | voltage sense input |
+| Keys | IO0 BOOT, EN reset | download mode |
 
-- [ ] Exact board name/revision, vendor docs/example project link
-- [ ] Flash size (env only for Arduino; firmware assumes 16 MB — confirm) and PSRAM size
-- [ ] Display controller (e.g. ST7789?) and interface (SPI/RGB?), resolution/orientation, rotation
-- [ ] Touch controller (e.g. CST820/FT6236?) and bus (I2C/SPI?), address, interrupt/reset pins
-- [ ] All GPIO assignments: display CS/DC/RST/BL, touch RST/INT, I2C SDA/SCL
-- [ ] Audio: mic + speaker presence, codec/amplifier (e.g. ES8311/MAX98357?), I2S pins
-- [ ] Power: USB-C? battery connector/charger IC? charge on USB?
-- [ ] Buttons/LEDs/boot strap pins to avoid
-- [ ] Vendor example that lights the display/touch — get it running unmodified first
-- [ ] ESP-IDF + LVGL versions used by vendor example vs. versions we pin
+Orientation: the glass is portrait-native (240×320). Firmware/simulator
+default to **320×240 landscape** by rotating in the driver (ILI9341
+MADCTL) — `--portrait` keeps the native orientation.
 
-## Decisions this unblocks
+## Verify on arrival (do not guess beyond vendor docs)
 
-- ESP-IDF version + LVGL version (vendor examples usually pin these)
-- Display/touch driver components vs. hand-written behind `fb_display`/`fb_touch` interfaces (`docs/ARCHITECTURE.md`)
-- Whether partial-framebuffer + PSRAM layout suits 240x320 at 30–60 FPS
-- Audio path: codec driver, sample rate, Opus vs PCM for real streaming
+- [ ] Physical unit matches ES3C28P/N16R8 (flash/PSRAM probing, silkscreen)
+- [ ] Vendor example (display+touch+audio) runs unmodified; record its
+      ESP-IDF/LVGL versions vs our pinned v5.3.2 CI build
+- [ ] Rotated landscape coordinates for touch (FT6336G mapping vs MADCTL)
+- [ ] Audio codec part number + I2S format/sample rates; mic/speaker levels
+- [ ] Battery ADC divider ratio; charge behaviour on USB-C
+- [ ] Backlight PWM vs on/off on IO45; RGB LED protocol on IO42
+- [ ] microSD width actually wired (not needed for v1)
 
-## Frame budget note
+## Frame budget
 
-240x320 RGB565 = 153,600 bytes per full frame. Prefer LVGL partial/
-double buffering in PSRAM + flush-only-dirty on the real panel; the
-desktop software renderer is for logic/screenshots, not the shipping UI.
+320×240 RGB565 = 153,600 bytes/full frame. Device path: LVGL partial
+flush from PSRAM-backed buffers, DMA SPI; dirty-region only. Target
+30 FPS stable, 60 where the panel/link allows. The desktop RGB888
+renderer is for logic/screenshots, not the shipping UI.

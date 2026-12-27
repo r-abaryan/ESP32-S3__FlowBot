@@ -7,7 +7,9 @@ FlowSynt endpoints; the real service must adopt or adapt these.
 
 - Version field: every WebSocket message carries `"v": 1`.
 - Errors (HTTP): `{"error": {"code": "<snake_case>", "message": "<text>"}}` with a matching HTTP status.
-- Auth: device pairing exchanges a one-time pairing code for `device_id` + access/refresh tokens; then `Authorization: Bearer <access_token>` (WebSocket also accepts `?token=`). Tokens are runtime-provisioned secrets — never commit them.
+- Auth: device pairing exchanges a one-time pairing code for `device_id` + access/refresh tokens; then `Authorization: Bearer <access_token>` on **every** HTTP and WebSocket request. `?token=` is **refused** (URLs leak into logs) — the mock returns 401 and contract tests assert it. Tokens are runtime-provisioned secrets — never commit them. Refresh tokens are single-use/rotated; `POST …/auth/revoke` kills a device's tokens.
+
+Machine-readable contract: `schemas/protocol-v1.schema.json` (shared by mock + tests). `tests/test_protocol_contract.py` validates live mock payloads against it.
 
 ## HTTP (mock base: `http://127.0.0.1:8765`)
 
@@ -15,7 +17,10 @@ FlowSynt endpoints; the real service must adopt or adapt these.
 |---|---|---|
 | `GET /health` | Liveness | No auth |
 | `POST /api/v1/devices/pair` | Pair with `{pairing_code, device_name}` | Mock default code `246810` (override: `FLOWBOT_MOCK_PAIRING_CODES`) → `{device_id, access_token, refresh_token, …}`; bad code → 401 `invalid_pairing_code` |
-| `POST /api/v1/devices/{id}/auth/refresh` | Exchange refresh token | Body `{refresh_token}` → new token pair |
+| `POST /api/v1/devices/{id}/auth/refresh` | Exchange refresh token | Body `{refresh_token}` → newrotated token pair (old refresh token is single-use) |
+| `POST /api/v1/devices/{id}/auth/revoke` | Revoke device credentials | Kills access+refresh tokens; device must re-pair |
+| `POST/GET /api/v1/devices/{id}/capabilities` | Capability discovery | Device reports `{display,audio,protocol}`; reused hardware-agnostic across boards |
+| `POST/GET /api/v1/devices/{id}/config` | Device config snapshot | `{name,eye_color,voice,agent_id}`; server stays authoritative for agent assignment |
 | `POST /api/v1/devices/{id}/status` | Device posts status/health | Auth as device |
 | `GET /api/v1/devices/{id}/status` | Read device status | |
 | `GET /api/v1/devices/{id}/agent` | Assigned agent status | 404 `not_found` if unknown device |
@@ -26,11 +31,11 @@ FlowSynt endpoints; the real service must adopt or adapt these.
 | `POST /api/v1/devices/{id}/notifications/{nid}/ack` | Acknowledge | |
 | `POST /api/v1/devices/{id}/approvals` | Create approval request | Preserves FlowSynt permission/approval semantics — device only presents/decides, never bypasses |
 | `GET /api/v1/devices/{id}/approvals/{aid}` | Read approval | |
-| `POST /api/v1/devices/{id}/approvals/{aid}/decision` | Decide `{decision: "approve"|"denied"}` | → 200 approval (`status: approved|denied`, `decided_at`); re-decide → **409** |
+| `POST /api/v1/devices/{id}/approvals/{aid}/decision` | Decide `{decision: "approve"|"deny"}` | → 200 approval (`status: approved|denied`, `decided_at`); re-decide → **409** |
 
 Unknown route → 404 `{"error":{"code":"not_found",…}}`; malformed JSON body → 400 `bad_json`.
 
-## WebSocket (`GET /ws`, Bearer or `?token=`)
+## WebSocket (`GET /ws`, `Authorization: Bearer` header only — no credentials in URLs)
 
 Container: `{"v": 1, "type": "<type>", …}`. Names are defined once in
 `include/flowbot/protocol.h` (`FB_MSG_*`) so firmware, simulator and

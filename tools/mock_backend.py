@@ -55,6 +55,7 @@ class Store:
         self.notifications = {}    # notif_id -> dict
         self.approvals = {}        # approval_id -> dict
         self.ws_by_device = {}     # device_id -> (sock, send_lock)
+        self.revoked_devices = set()  # device_ids whose tokens are revoked
 
     def new_tokens(self, device_id):
         access = "mock-access-" + secrets.token_urlsafe(18)
@@ -68,7 +69,18 @@ class Store:
         if not token:
             return None
         with self.lock:
-            return self.access_tokens.get(token)
+            dev = self.access_tokens.get(token)
+            if dev is not None and dev in self.revoked_devices:
+                return None
+            return dev
+
+    def revoke_device(self, device_id):
+        with self.lock:
+            self.revoked_devices.add(device_id)
+            self.access_tokens = {t: d for t, d in self.access_tokens.items()
+                                  if d != device_id}
+            self.refresh_tokens = {t: d for t, d in self.refresh_tokens.items()
+                                   if d != device_id}
 
     def ws_send(self, device_id, obj):
         with self.lock:
@@ -219,6 +231,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._get_status(device_id)
             if rest == ["agent"]:
                 return self._get_agent(device_id)
+            if rest == ["config"]:
+                return self._get_config(device_id)
+            if rest == ["capabilities"]:
+                return self._get_capabilities(device_id)
             if rest == ["notifications"]:
                 return self._list_notifications(device_id)
             if len(rest) == 2 and rest[0] == "tasks":
@@ -244,6 +260,12 @@ class Handler(BaseHTTPRequestHandler):
             rest = parts[4:]
             if rest == ["auth", "refresh"]:
                 return self._refresh(device_id, body)
+            if rest == ["auth", "revoke"]:
+                return self._revoke(device_id)
+            if rest == ["config"]:
+                return self._post_config(device_id, body)
+            if rest == ["capabilities"]:
+                return self._post_capabilities(device_id, body)
             if rest == ["status"]:
                 return self._post_status(device_id, body)
             if rest == ["voice", "sessions"]:
@@ -282,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
             "device_id": device_id, "access_token": access,
             "refresh_token": refresh, "token_type": "Bearer",
             "protocol": PROTOCOL_VERSION,
-            "ws_url": "/ws?token=" + access,
+            "ws_url": "/ws",
         })
 
     def _refresh(self, device_id, body):
@@ -291,10 +313,15 @@ class Handler(BaseHTTPRequestHandler):
             owner = STORE.refresh_tokens.get(refresh)
         if owner != device_id:
             return self._send_json(401, err_body("unauthorized", "invalid refresh token"))
+        # Rotate BOTH tokens: the presented refresh token is single-use.
         access = "mock-access-" + secrets.token_urlsafe(18)
+        new_refresh = "mock-refresh-" + secrets.token_urlsafe(18)
         with STORE.lock:
+            STORE.refresh_tokens.pop(refresh, None)
             STORE.access_tokens[access] = device_id
+            STORE.refresh_tokens[new_refresh] = device_id
         self._send_json(200, {"device_id": device_id, "access_token": access,
+                              "refresh_token": new_refresh,
                               "token_type": "Bearer"})
 
     def _get_status(self, device_id):
@@ -332,6 +359,64 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(404, err_body("not_found", "unknown device"))
         self._send_json(200, {"device_id": device_id, **agent})
 
+    def _revoke(self, device_id):
+        if not self._require_device(device_id):
+            return
+        STORE.revoke_device(device_id)
+        self._send_json(200, {"device_id": device_id, "revoked": True})
+
+    def _get_config(self, device_id):
+        if not self._require_device(device_id):
+            return
+        with STORE.lock:
+            dev = STORE.devices.get(device_id)
+            cfg = dict(dev.get("config") or {}) if dev else None
+        if cfg is None:
+            return self._send_json(404, err_body("not_found", "unknown device"))
+        self._send_json(200, {"device_id": device_id, **cfg})
+
+    def _post_config(self, device_id, body):
+        # Device-reported config snapshot (name/avatar/voice prefs). The
+        # server stays authoritative for agent assignment (see _get_agent);
+        # this endpoint only records what the device reports.
+        if not self._require_device(device_id):
+            return
+        allowed = {"name", "eye_color", "voice", "agent_id"}
+        cfg = {k: body[k] for k in allowed if k in body}
+        with STORE.lock:
+            dev = STORE.devices.get(device_id)
+            if dev is None:
+                return self._send_json(404, err_body("not_found", "unknown device"))
+            dev.setdefault("config", {}).update(cfg)
+            out = dict(dev["config"])
+        self._send_json(200, {"device_id": device_id, **out})
+
+    def _post_capabilities(self, device_id, body):
+        if not self._require_device(device_id):
+            return
+        caps = body.get("capabilities")
+        if not isinstance(caps, dict):
+            return self._send_json(400, err_body("bad_capabilities",
+                                                 "body.capabilities must be an object"))
+        with STORE.lock:
+            dev = STORE.devices.get(device_id)
+            if dev is None:
+                return self._send_json(404, err_body("not_found", "unknown device"))
+            dev["capabilities"] = caps
+        self._send_json(200, {"device_id": device_id, "capabilities": caps,
+                              "protocol": PROTOCOL_VERSION})
+
+    def _get_capabilities(self, device_id):
+        if not self._require_device(device_id):
+            return
+        with STORE.lock:
+            dev = STORE.devices.get(device_id)
+            caps = dict(dev.get("capabilities") or {}) if dev else None
+        if caps is None:
+            return self._send_json(404, err_body("not_found", "unknown device"))
+        self._send_json(200, {"device_id": device_id, "capabilities": caps,
+                              "protocol": PROTOCOL_VERSION})
+
     def _create_voice_session(self, device_id, body):
         if not self._require_device(device_id):
             return
@@ -343,11 +428,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(201, {"session_id": sid, "device_id": device_id,
                               "language": body.get("language", "en"),
                               "protocol": PROTOCOL_VERSION,
-                              "ws_url": "/ws?token=" + self._bearer_device_token()})
-
-    def _bearer_device_token(self):
-        auth = self.headers.get("Authorization", "")
-        return auth[7:].strip() if auth.startswith("Bearer ") else ""
+                              "ws_url": "/ws"})
 
     def _transcribe(self, device_id, session_id, body):
         if not self._require_device(device_id):
@@ -479,12 +560,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- WebSocket ---------------------------------------------------------
     def _handle_ws(self, query):
+        # Bearer header ONLY. Credentials in URL query strings leak into
+        # logs/proxies/history, so ?token= is deliberately not accepted
+        # (rejected even if present alongside a valid header is fine --
+        # the header alone decides). See schemas/protocol-v1.schema.json.
         token = None
         auth = self.headers.get("Authorization", "")
         if auth.startswith("Bearer "):
             token = auth[7:].strip()
-        if not token and "token" in query:
-            token = query["token"][0]
         device_id = STORE.device_for_token(token)
         key = self.headers.get("Sec-WebSocket-Key")
         if not device_id or not key:

@@ -6,6 +6,8 @@ idf_component_register(
         "../../src/face.c"
         "../../src/render.c"
         "../../src/protocol.c"
+        "../../src/voice.c"
+        "../../src/hal_mock.c"
     INCLUDE_DIRS
         "."
         "../../include"

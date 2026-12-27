@@ -17,7 +17,7 @@ endif()
 
 # Shared, hardware-independent animation/rendering core.
 # The ESP32-S3 firmware compiles src/face.c unchanged (see firmware/).
-add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c)
+add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c)
 target_include_directories(flowbot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_library(MATH_LIBRARY m)
 if(MATH_LIBRARY)
@@ -52,6 +52,9 @@ if(FLOWBOT_BUILD_TESTS)
     add_executable(flowbot_voice_tests tests/test_voice.c)
     target_link_libraries(flowbot_voice_tests PRIVATE flowbot_core)
     add_test(NAME voice_core COMMAND flowbot_voice_tests)
+    add_executable(flowbot_hal_tests tests/test_hal.c)
+    target_link_libraries(flowbot_hal_tests PRIVATE flowbot_core)
+    add_test(NAME hal_mock COMMAND flowbot_hal_tests)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -59,4 +62,7 @@ if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m
     add_test(NAME mock_backend
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mock_backend.py)
     set_tests_properties(mock_backend PROPERTIES TIMEOUT 60)
+    add_test(NAME protocol_contract
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_protocol_contract.py)
+    set_tests_properties(protocol_contract PROPERTIES TIMEOUT 60)
 endif()

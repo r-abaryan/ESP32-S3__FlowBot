@@ -19,27 +19,58 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic"
       - name: Build
         run: cmake --build build -j
-      - name: Test (face core + mock backend)
+      - name: Test (face/voice/hal cores + mock backend + protocol contract)
         run: ctest --test-dir build --output-on-failure
-      - name: Render headless stills (square + board portrait 240x320)
+      - name: Render headless stills (default 320x240 landscape + portrait option)
         run: |
-          ./build/flowbot_sim --headless --out build/shots --size 480
+          ./build/flowbot_sim --headless --out build/shots
           ./build/flowbot_sim --headless --out build/shots-portrait --portrait
-          for d in build/shots build/shots-portrait; do mkdir -p "$d-png"; for f in "$d"/*.ppm; do python3 scripts/ppm2png.py "$f" "$d-png/$(basename "${f%.ppm}.png")"; done; done
+          ./build/flowbot_sim --headless --out build/shots-square --size 480
+          for d in build/shots build/shots-portrait build/shots-square; do mkdir -p "$d-png"; for f in "$d"/*.ppm; do python3 scripts/ppm2png.py "$f" "$d-png/$(basename "${f%.ppm}.png")"; done; done
       - uses: actions/upload-artifact@v7
         with:
           name: face-stills
           path: |
             build/shots-png
             build/shots-portrait-png
-  firmware:
-    # Separate, clearly-marked job: skeleton only until ESP-IDF toolchain
-    # and the physical board are in place. Not a hardware verification.
+            build/shots-square-png
+
+  sanitizers:
+    # Host ASan/UBSan pass over the shared C core + tests (no SDL needed).
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - name: Report firmware status (skipped until idf.py + board available)
+      - name: Build and run tests under ASan/UBSan
         run: |
-          echo "ESP-IDF firmware build intentionally not run yet:"
-          echo "toolchain/board pending; see firmware/README.md and STATUS.md"
+          sudo apt-get update && sudo apt-get install -y gcc
+          mkdir -p build-san
+          CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude"
+          gcc $CFLAGS tests/test_face.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_face -lm
+          gcc $CFLAGS tests/test_voice.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_voice -lm
+          gcc $CFLAGS tests/test_hal.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_hal -lm
+          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal
+          python3 tests/test_mock_backend.py
+          python3 tests/test_protocol_contract.py
+
+  firmware:
+    # Real ESP32-S3 compilation (pinned ESP-IDF). Compiling != running on
+    # hardware: no physical board is involved in CI. See docs/BOARD.md.
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.3.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build firmware (esp32s3)
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd firmware
+          idf.py set-target esp32s3
+          idf.py build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-esp32s3
+          path: |
+            firmware/build/*.bin
+            firmware/build/*.elf
+            firmware/build/flash_args
+          if-no-files-found: error

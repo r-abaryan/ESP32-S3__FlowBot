@@ -16,7 +16,7 @@ Build the ESP32-S3 FlowSynt FlowBot incrementally: hardware-independent core fir
 - Maintain `README.md`, `AGENTS.md`, `ROADMAP.md`, `STATUS.md` with every meaningful change.
 
 ## Board (confirmed 2026-12-25, arriving ~1 week)
-ESP32-S3 dev board, 2.8in 240x320 portrait IPS touch, Wi-Fi/BT. Controllers/pins/audio/flash: verify on arrival (`docs/BOARD.md`). Simulator portrait mode is exactly 240x320.
+Provisional LCDWIKI ES3C28P (ESP32-S3 N16R8, 16MB/8MB, 320x240 landscape default, `--portrait` = native 240x320). Vendor pins/controllers in `include/flowbot/board_es3c28p.h` are documented-not-verified — confirm on the physical board (`docs/BOARD.md`) before trusting drivers.
 
 ## Verification commands
 ```sh

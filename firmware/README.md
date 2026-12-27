@@ -1,21 +1,23 @@
 # Firmware (ESP32-S3) — foundation skeleton
 
-**Status: NOT build-verified with ESP-IDF and NOT run on hardware.**
-This environment has no `idf.py`. Do not describe this as working firmware.
+**Status: compiled in CI (pinned ESP-IDF v5.3.2, esp32s3), NOT run on hardware.**
+CI job `firmware` builds this tree and uploads `.bin/.elf/flash_args`; a green compile is not a device verification. Do not describe this as working firmware on the board.
 
 ## Target board
-ESP32-S3 dev board, 2.8in 240x320 portrait IPS touch, Wi-Fi/BT (arriving ~1 week from 2026-12-25). Controllers/pins/flash/PSRAM/audio: see `../docs/BOARD.md` — verify on arrival, never copy guesses into code.
+Provisional LCDWIKI ES3C28P (ESP32-S3 N16R8, 16MB flash/8MB PSRAM, 320x240 landscape default). Vendor-documented ILI9341V/FT6336G + GPIO table: `../include/flowbot/board_es3c28p.h` / `../docs/BOARD.md` — documented-not-verified until the physical unit confirms them.
 
 ## What exists
 - `main/main.c`: boots, logs identity (`fb_config_t` defaults: name "FlowBot", eye RGB 64/196/255), runs the shared face engine (`../../src/face.c` etc., compiled unchanged) on a FreeRTOS task ticking ~16 ms from `esp_timer` with clamped `dt`, cycling states as a smoke test.
 - `sdkconfig.defaults`: `esp32s3`, 16 MB flash, custom partition table.
 - `partitions.csv`: dual OTA banks (2x4 MB) with rollback + storage, sized for 16 MB.
-- `main/CMakeLists.txt`: registers the shared core sources; `REQUIRES log esp_timer`.
+- `main/CMakeLists.txt`: registers the shared core sources (face/render/protocol/voice/hal_mock); `REQUIRES log esp_timer`.
+- HAL seams (`../include/flowbot/hal.h`) + mock drivers exist and are host-tested; real ES3C28P drivers are the next step behind the same structs.
+- `../src/lvgl_view.c` is the guarded LVGL view (`FB_HAVE_LVGL`); not enabled in firmware yet.
 
 ## Deliberately absent (board-dependent)
 LVGL display/touch drivers and face view; Wi-Fi provisioning; HTTPS/WebSocket client; credential storage; mic/speaker (I2S); power management; OTA updater. Add them behind the interfaces in `../docs/ARCHITECTURE.md` after the BOARD.md checklist is complete.
 
-## Build (once ESP-IDF is available, on a machine with the toolchain)
+## Build (CI: pinned `espressif/idf:v5.3.2` container; locally with any ESP-IDF v5.3.x)
 ```sh
 cd firmware
 idf.py set-target esp32s3

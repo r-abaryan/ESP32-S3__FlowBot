@@ -6,7 +6,7 @@ An expressive touchscreen AI companion based on ESP32-S3, connected securely to 
 
 ## Target board
 
-ESP32-S3 development board with 2.8-inch 240x320 portrait IPS touch display, Wi-Fi/BT. Display/touch controllers, GPIO pins, audio codec, and flash/PSRAM size are **to verify on arrival** — nothing board-specific is guessed. See `docs/BOARD.md`.
+Provisional LCDWIKI ES3C28P: ESP32-S3 N16R8, 16 MB flash / 8 MB PSRAM, 2.8-inch capacitive touch, mic/speaker. Vendor-documented ILI9341V/FT6336G + GPIO table live in `include/flowbot/board_es3c28p.h` as **documented-not-verified**; glass is portrait-native 240x320, firmware/simulator default to 320x240 landscape. See `docs/BOARD.md`.
 
 ## Repository layout
 

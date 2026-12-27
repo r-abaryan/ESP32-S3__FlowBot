@@ -136,7 +136,7 @@ void fb_render_face(fb_framebuffer_t *fb, const fb_face_params_t *p,
     if (!fb || !fb->pixels || !p || !config) return;
     int W = fb->width, H = fb->height;
     float min_dim = (float)(W < H ? W : H);
-    float cx = W * 0.5f, cy = H * 0.5f;
+    float cx = W * 0.5f; /* (vertical centre is derived per-glyph below) */
 
     /* Background: dark slate, subtly tinted by the state. */
     for (int y = 0; y < H; y++) {
