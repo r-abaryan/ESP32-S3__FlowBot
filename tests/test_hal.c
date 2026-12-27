@@ -48,16 +48,17 @@ int main(void) {
     CHECK(hal.power.usb_connected(hal.power.ctx, &b) == FB_HAL_OK && b, "usb connected");
     CHECK(hal.power.charging(hal.power.ctx, &b) == FB_HAL_OK && b, "charging");
 
-    /* Voice state machine driven purely through HAL audio. */
+    /* Voice state machine driven purely through HAL audio (events). */
     CHECK(fb_hal_mock_queue_capture(&st, pcm, 320) == FB_HAL_OK, "requeue for voice");
     fb_voice_t v; fb_voice_init(&v);
-    CHECK(fb_voice_ptt_begin(&v), "ptt begin via HAL path");
+    CHECK(fb_voice_ptt_begin(&v, 42) == FB_VOICE_OK, "ptt begin via HAL path");
+    CHECK(fb_voice_capture_started(&v, 42) == FB_VOICE_OK, "capture started");
     size_t got = 0;
     CHECK(hal.audio.read_pcm(hal.audio.ctx, buf, 320, &got) == FB_HAL_OK && got == 320, "voice read from HAL");
-    CHECK(fb_voice_feed_pcm(&v, buf, got), "feed HAL pcm to voice");
-    CHECK(fb_voice_captured_ms(&v) == 20, "20ms captured");
+    CHECK(fb_voice_feed_pcm(&v, 42, buf, got) == FB_VOICE_OK, "feed HAL pcm to voice");
+    CHECK(fb_voice_captured_ms(&v) == 20, "20ms captured (from samples)");
     CHECK(fb_voice_level(&v) > 0.4f, "voice level from HAL pcm");
-    CHECK(fb_voice_ptt_end(&v), "ptt end -> thinking");
+    CHECK(fb_voice_ptt_end(&v, 42) == FB_VOICE_OK && v.state == FB_VOICE_THINKING, "ptt end -> thinking");
 
     fb_hal_mock_reset(&st);
     CHECK(st.flush_calls == 0 && st.battery_percent == 87, "reset clears counters, keeps battery");

@@ -155,34 +155,36 @@ static void test_render_edges(void) {
 }
 
 static void test_voice_edges(void) {
+    /* Event-driven machine (Review 02): update() = levels only. */
     fb_voice_t v;
     fb_voice_init(&v);
-    /* Double PTT-begin while already LISTENING must not silently drop
-     * captured audio (idempotent begin). */
-    CHECK(fb_voice_ptt_begin(&v), "begin listening");
+    static int16_t buf100[1600];
+    for (int i = 0; i < 1600; i++) buf100[i] = 8000;
+    CHECK(fb_voice_ptt_begin(&v, 5) == FB_VOICE_OK, "begin listening");
+    fb_voice_capture_started(&v, 5);
+    CHECK(fb_voice_feed_pcm(&v, 5, buf100, 1600) == FB_VOICE_OK, "feed 100 ms");
     fb_voice_update(&v, 1000, 0.5f);
-    CHECK(v.captured_ms == 1000, "1 s captured via update");
-    CHECK(fb_voice_ptt_begin(&v) && v.state == FB_VOICE_LISTENING,
-          "double begin stays listening");
-    CHECK(v.captured_ms == 1000 && v.samples_captured > 0,
-          "double begin keeps captured audio");
-
+    CHECK(fb_voice_captured_ms(&v) == 100,
+          "duration from samples, update() adds nothing");
+    /* Double PTT-begin while LISTENING (same session) keeps capture. */
+    CHECK(fb_voice_ptt_begin(&v, 5) == FB_VOICE_OK && v.state == FB_VOICE_LISTENING,
+          "same-session double begin stays listening");
+    CHECK(v.samples_captured == 1600, "double begin keeps captured audio");
+    CHECK(fb_voice_ptt_begin(&v, 6) == FB_VOICE_ERR_STALE_SESSION,
+          "other-session begin rejected while listening");
     /* PTT-end twice: second is a clean rejection, state unchanged. */
-    CHECK(fb_voice_ptt_end(&v) && v.state == FB_VOICE_THINKING, "release -> thinking");
-    CHECK(!fb_voice_ptt_end(&v) && v.state == FB_VOICE_THINKING,
+    CHECK(fb_voice_ptt_end(&v, 5) == FB_VOICE_OK && v.state == FB_VOICE_THINKING,
+          "release -> thinking");
+    CHECK(fb_voice_ptt_end(&v, 5) == FB_VOICE_ERR_WRONG_STATE &&
+              v.state == FB_VOICE_THINKING,
           "second release rejected, still thinking");
-
-    /* Huge dt in THINKING advances exactly one transition (no skip to
-     * IDLE past SPEAKING in a single frame). */
-    v.thinking_ms = 100; v.speaking_ms = 100;
+    /* Huge dt in THINKING transitions NOWHERE (no timers). */
     fb_voice_update(&v, 0xFFFFFFF0u, 0.0f);
-    CHECK(v.state == FB_VOICE_SPEAKING, "huge dt thinking->speaking only");
-    fb_voice_update(&v, 0xFFFFFFF0u, 0.0f);
-    CHECK(v.state == FB_VOICE_IDLE, "huge dt speaking->idle");
+    CHECK(v.state == FB_VOICE_THINKING, "huge dt in thinking: no transition");
 
-    /* Level extremes via update are clamped. */
+    /* Level extremes via update are clamped (needs LISTENING/SPEAKING). */
     fb_voice_init(&v);
-    fb_voice_ptt_begin(&v);
+    fb_voice_ptt_begin(&v, 1);
     fb_voice_update(&v, 20, NAN);
     CHECK(fb_voice_level(&v) == 0.0f, "NaN level -> 0");
     fb_voice_update(&v, 20, INFINITY);
@@ -192,37 +194,30 @@ static void test_voice_edges(void) {
     fb_voice_cancel(&v);
 
     /* Full-scale PCM both polarities, incl. INT16_MIN (-32768 -> 1.0). */
-    static const int16_t neg = (int16_t)-32768;
-    static const int16_t pos = (int16_t)32767;
-    fb_voice_ptt_begin(&v);
-    int16_t one[1] = {neg};
-    CHECK(fb_voice_feed_pcm(&v, one, 1), "feed INT16_MIN");
+    fb_voice_ptt_begin(&v, 2);
+    fb_voice_capture_started(&v, 2);
+    int16_t one[1] = {(int16_t)-32768};
+    CHECK(fb_voice_feed_pcm(&v, 2, one, 1) == FB_VOICE_OK, "feed INT16_MIN");
     CHECK(v.peak_level > 0.99f && v.peak_level <= 1.0f,
           "INT16_MIN reads as full scale");
-    one[0] = pos;
-    CHECK(fb_voice_feed_pcm(&v, one, 1), "feed INT16_MAX");
+    one[0] = 32767;
+    CHECK(fb_voice_feed_pcm(&v, 2, one, 1) == FB_VOICE_OK, "feed INT16_MAX");
     CHECK(v.samples_captured == 2, "single-sample feeds counted");
-    /* Zero-length feed with NULL is a no-op success while listening. */
-    CHECK(fb_voice_feed_pcm(&v, NULL, 0), "zero-length NULL feed ok");
-    /* Sub-frame capture: 100 samples < 1 frame (320) -> 0 frames but
-     * captured_ms>0 via sample derivation... samples*1000/16000 = 6ms. */
+    CHECK(fb_voice_feed_pcm(&v, 2, NULL, 0) == FB_VOICE_OK,
+          "zero-length NULL feed ok");
     fb_voice_cancel(&v);
-    fb_voice_ptt_begin(&v);
+    /* Sub-frame capture: 100 samples = 6 ms authoritative. */
+    fb_voice_ptt_begin(&v, 3);
+    fb_voice_capture_started(&v, 3);
     static int16_t small[100];
     for (int i = 0; i < 100; i++) small[i] = 1000;
-    fb_voice_feed_pcm(&v, small, 100);
-    CHECK(v.captured_ms == 6 && v.frames == 0, "sub-frame capture: ms=6 frames=0");
-    /* Release with sub-frame audio still counts as captured. */
-    CHECK(fb_voice_ptt_end(&v) && v.state == FB_VOICE_THINKING,
+    fb_voice_feed_pcm(&v, 3, small, 100);
+    CHECK(fb_voice_captured_ms(&v) == 6, "sub-frame capture: ms=6 from samples");
+    CHECK(fb_voice_ptt_end(&v, 3) == FB_VOICE_OK && v.state == FB_VOICE_THINKING,
           "sub-frame capture releases to thinking");
-
     /* Cancel during SPEAKING clears levels but keeps interruption count. */
-    fb_voice_init(&v);
-    v.thinking_ms = 1; v.speaking_ms = 100000;
-    fb_voice_ptt_begin(&v);
-    fb_voice_update(&v, 20, 0.5f);
-    fb_voice_ptt_end(&v);
-    fb_voice_update(&v, 1, 0.0f);
+    fb_voice_request_submitted(&v, 3);
+    fb_voice_response_started(&v, 3);
     CHECK(v.state == FB_VOICE_SPEAKING, "reached speaking for cancel test");
     fb_voice_cancel(&v);
     CHECK(v.state == FB_VOICE_IDLE && v.level == 0.0f && v.peak_level == 0.0f,
