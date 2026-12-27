@@ -76,4 +76,4 @@ Never commit credentials. Wi-Fi/tokens are provisioned at runtime (secure storag
 
 ## Docs
 
-`AGENTS.md` (working rules) · `ROADMAP.md` · `STATUS.md` (what is/isn't verified) · `docs/API.md` · `docs/ARCHITECTURE.md` · `docs/BOARD.md`
+`AGENTS.md` (working rules) · `ROADMAP.md` · `STATUS.md` (what is/isn't verified) · `docs/API.md` · `docs/ARCHITECTURE.md` · `docs/BOARD.md` · `docs/CHARACTER.md` · `docs/REVIEW-2026-12-27.md` (requirements matrix + risks) · `docs/HARDWARE-BRINGUP.md` · `docs/INTEGRATION-ROADMAP.md`

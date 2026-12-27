@@ -2,10 +2,13 @@
 
 Owner direction (2026-12-26): use the LCDWIKI ES3C28P board profile.
 Everything below is **vendor-documented** (read from
-https://www.lcdwiki.com/2.8inch_ESP32-S3_Display on 2026-12-27) and is
-recorded in `include/flowbot/board_es3c28p.h`. **Documented ≠ physically
-verified**: no unit has run this firmware yet. Pins/controllers must be
-confirmed on the physical board before drivers trust them.
+https://www.lcdwiki.com/2.8inch_ESP32-S3_Display re-read 2026-12-27 for
+this review; pin table below matches the live page byte-for-byte, and
+the codec/amp identification additionally uses the vendor schematic PDF
+linked from that page) and is recorded in
+`include/flowbot/board_es3c28p.h`. **Documented ≠ physically verified**:
+no unit has run this firmware yet. Pins/controllers must be confirmed on
+the physical board before drivers trust them.
 
 ## Vendor-documented specifications
 
@@ -15,8 +18,14 @@ confirmed on the physical board before drivers trust them.
   portrait, RGB565 typical (65K colours), white LED backlight.
 - Touch: capacitive, **FT6336G** over I2C, native 240×320.
 - Audio: microphone + external speaker support ("supports xiaozhi AI
-  voice chat"). **Codec part number is not stated in the vendor
-  parameters table** — unverified. I2S pins below suggest an I2S codec.
+  voice chat"). The parameters table does not name the codec, but the
+  **official schematic PDF** (`2.8inch_ESP32-S3_Display_Schematic.pdf`,
+  read 2026-12-27 via https://www.lcdwiki.com/2.8inch_ESP32-S3_Display)
+  labels **U5 = ES8311** (I2C audio codec; `AU_SCL`/`AU_SDA` on the shared
+  I2C bus, caller `MIC_P`/`MIC_N` from the onboard mic) and **U6 =
+  SC8002B** speaker amp (`AUDIO_EN`=IO1, low-enabled; vendor also hosts
+  `FM8002E.pdf`/`ES8311_DS.pdf` datasheets). Working hypothesis:
+  ES8311 codec + SC8002B amp — **documented, not physically probed**.
 - USB-C (power/programming), microSD slot, RGB indicator LED, expand
   pins GPIO 2/3/14/21, 3.7 V Li-poly battery + charging circuit (5 V
   in, 500 mA max charge current), battery ADC on GPIO9.
@@ -53,7 +62,9 @@ MADCTL) — `--portrait` keeps the native orientation.
 - [ ] Vendor example (display+touch+audio) runs unmodified; record its
       ESP-IDF/LVGL versions vs our pinned v5.3.2 CI build
 - [ ] Rotated landscape coordinates for touch (FT6336G mapping vs MADCTL)
-- [ ] Audio codec part number + I2S format/sample rates; mic/speaker levels
+- [ ] Confirm codec silkscreen/I2C probe = ES8311 (schematic U5) and amp
+      = SC8002B (U6); I2S format/sample rates, ES8311 register init,
+      mic/speaker levels and `AUDIO_EN` polarity on the unit
 - [ ] Battery ADC divider ratio; charge behaviour on USB-C
 - [ ] Backlight PWM vs on/off on IO45; RGB LED protocol on IO42
 - [ ] microSD width actually wired (not needed for v1)

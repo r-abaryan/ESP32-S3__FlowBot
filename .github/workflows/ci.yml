@@ -19,7 +19,7 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic"
       - name: Build
         run: cmake --build build -j
-      - name: Test (face/voice/hal cores + mock backend + protocol contract)
+      - name: Test (face/voice/hal/protocol/edge cores + mock backend + contract + fault injection)
         run: ctest --test-dir build --output-on-failure
       - name: Render headless stills (default 320x240 landscape + portrait option)
         run: |
@@ -48,9 +48,12 @@ jobs:
           gcc $CFLAGS tests/test_face.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_face -lm
           gcc $CFLAGS tests/test_voice.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_voice -lm
           gcc $CFLAGS tests/test_hal.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_hal -lm
-          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal
+          gcc $CFLAGS tests/test_protocol.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_proto -lm
+          gcc $CFLAGS tests/test_edge.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c -o build-san/t_edge -lm
+          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge
           python3 tests/test_mock_backend.py
           python3 tests/test_protocol_contract.py
+          python3 tests/test_fault_injection.py
 
   firmware:
     # Real ESP32-S3 compilation (pinned ESP-IDF). Compiling != running on

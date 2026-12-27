@@ -31,6 +31,10 @@ from urllib.parse import parse_qs, urlparse
 
 PROTOCOL_VERSION = 1
 SERVICE_NAME = "flowbot-mock-backend"
+MAX_BODY_BYTES = 1024 * 1024      # 1 MiB cap on HTTP request bodies
+MAX_WS_PAYLOAD = 1024 * 1024      # 1 MiB cap on a single WS frame payload
+VALID_STATES = {"idle", "listening", "thinking", "speaking",
+                "approval", "success", "error"}
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 DEFAULT_PAIRING_CODES = {"246810"}
@@ -74,6 +78,21 @@ class Store:
                 return None
             return dev
 
+    def close_ws(self, device_id):
+        """Drop the device's live WebSocket without holding the lock."""
+        with self.lock:
+            entry = self.ws_by_device.pop(device_id, None)
+        if entry:
+            sock, _lock = entry
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
     def revoke_device(self, device_id):
         with self.lock:
             self.revoked_devices.add(device_id)
@@ -81,6 +100,13 @@ class Store:
                                   if d != device_id}
             self.refresh_tokens = {t: d for t, d in self.refresh_tokens.items()
                                    if d != device_id}
+        # A revoked device must not keep a live push channel.
+        self.close_ws(device_id)
+
+    def invalidate_access_tokens(self, device_id):
+        with self.lock:
+            self.access_tokens = {t: d for t, d in self.access_tokens.items()
+                                  if d != device_id}
 
     def ws_send(self, device_id, obj):
         with self.lock:
@@ -143,19 +169,27 @@ def _recv_exact(sock, n):
 
 
 def ws_read_frame(sock):
+    """Return (opcode, payload, fin). Raises ConnectionError on protocol
+    violations (unmasked client frame, oversized frame) so the caller
+    drops the connection instead of allocating unbounded memory."""
     b0, b1 = _recv_exact(sock, 2)
+    fin = bool(b0 & 0x80)
     opcode = b0 & 0x0F
     masked = bool(b1 & 0x80)
+    if not masked:
+        raise ConnectionError("client frames must be masked (RFC 6455)")
     length = b1 & 0x7F
     if length == 126:
         length = struct.unpack(">H", _recv_exact(sock, 2))[0]
     elif length == 127:
         length = struct.unpack(">Q", _recv_exact(sock, 8))[0]
+    if length > MAX_WS_PAYLOAD:
+        raise ConnectionError("ws frame exceeds size cap")
     mask = _recv_exact(sock, 4) if masked else None
     payload = _recv_exact(sock, length) if length else b""
     if mask:
         payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-    return opcode, payload
+    return opcode, payload, fin
 
 
 # --------------------------------------------------------------------------
@@ -173,6 +207,31 @@ class Handler(BaseHTTPRequestHandler):
     def handle_error(self, request, client_address):
         pass  # suppress noisy traces on abrupt WS closes
 
+    def send_error(self, code, message=None, explain=None):
+        # Every error is the structured v1 envelope, never default HTML.
+        try:
+            self._send_json(code, err_body("http_error",
+                                           message or "request error"))
+        except (OSError, ValueError):
+            pass
+
+    def do_PUT(self):
+        return self._send_json(404, err_body("not_found", f"no route PUT {self.path}"))
+
+    do_DELETE = do_PUT
+    do_PATCH = do_PUT
+    do_OPTIONS = do_PUT
+
+    def do_HEAD(self):
+        # Headers only: a body on a HEAD response would corrupt keep-alive.
+        body = json.dumps(err_body("not_found",
+                                   f"no route HEAD {self.path}")).encode()
+        self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-FlowBot-Protocol", str(PROTOCOL_VERSION))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+
     def _send_json(self, status, obj):
         body = json.dumps(obj).encode()
         self.send_response(status)
@@ -187,7 +246,9 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
-        if length < 0:
+        if length < 0 or length > MAX_BODY_BYTES:
+            # Refuse without reading: never block on an unbounded body.
+            self.close_connection = True
             return None
         if length == 0:
             return {}
@@ -286,12 +347,22 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- endpoints -------------------------------------------------------
     def _pair(self, body):
-        code = str(body.get("pairing_code", ""))
+        if set(body) - {"pairing_code", "device_name"}:
+            return self._send_json(400, err_body("bad_request",
+                                                 "unknown field(s) in pair request"))
+        code = body.get("pairing_code")
+        if not isinstance(code, str) or not code:
+            return self._send_json(400, err_body("bad_request",
+                                                 "pairing_code must be a non-empty string"))
         if code not in pairing_codes():
             return self._send_json(401, err_body("invalid_pairing_code",
                                                  "pairing code not recognised (mock)"))
+        device_name = body.get("device_name")
+        if device_name is not None and not isinstance(device_name, str):
+            return self._send_json(400, err_body("bad_request",
+                                                 "device_name must be a string"))
         device_id = "dev-" + secrets.token_hex(4)
-        name = str(body.get("device_name") or "FlowBot")
+        name = device_name or "FlowBot"
         with STORE.lock:
             STORE.devices[device_id] = {
                 "device_id": device_id, "name": name, "paired_at": now_iso(),
@@ -308,16 +379,21 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _refresh(self, device_id, body):
-        refresh = str(body.get("refresh_token", ""))
-        with STORE.lock:
-            owner = STORE.refresh_tokens.get(refresh)
-        if owner != device_id:
-            return self._send_json(401, err_body("unauthorized", "invalid refresh token"))
-        # Rotate BOTH tokens: the presented refresh token is single-use.
+        refresh = body.get("refresh_token")
+        if not isinstance(refresh, str) or not refresh:
+            return self._send_json(400, err_body("bad_request",
+                                                 "refresh_token must be a non-empty string"))
         access = "mock-access-" + secrets.token_urlsafe(18)
         new_refresh = "mock-refresh-" + secrets.token_urlsafe(18)
         with STORE.lock:
+            if STORE.refresh_tokens.get(refresh) != device_id or device_id in STORE.revoked_devices:
+                return self._send_json(401, err_body("unauthorized", "invalid refresh token"))
+            # Rotate atomically: presented refresh token is single-use and
+            # every prior access token for this device stops working, so a
+            # leaked old access token does not outlive a refresh.
             STORE.refresh_tokens.pop(refresh, None)
+            STORE.access_tokens = {t: d for t, d in STORE.access_tokens.items()
+                                   if d != device_id}
             STORE.access_tokens[access] = device_id
             STORE.refresh_tokens[new_refresh] = device_id
         self._send_json(200, {"device_id": device_id, "access_token": access,
@@ -337,11 +413,28 @@ class Handler(BaseHTTPRequestHandler):
     def _post_status(self, device_id, body):
         if not self._require_device(device_id):
             return
+        if set(body) - {"state", "battery_percent", "firmware_version"}:
+            return self._send_json(400, err_body("bad_status",
+                                                 "unknown field(s) in status body"))
+        state = body.get("state")
+        if state is not None and state not in VALID_STATES:
+            return self._send_json(400, err_body("bad_status",
+                                                 "state must be a known face state"))
+        battery = body.get("battery_percent")
+        if battery is not None and (not isinstance(battery, int)
+                                     or isinstance(battery, bool)
+                                     or not 0 <= battery <= 100):
+            return self._send_json(400, err_body("bad_status",
+                                                 "battery_percent must be an integer 0..100 or null"))
+        firmware = body.get("firmware_version")
+        if firmware is not None and not isinstance(firmware, str):
+            return self._send_json(400, err_body("bad_status",
+                                                 "firmware_version must be a string"))
         status = {
             "device_id": device_id,
-            "state": body.get("state"),
-            "battery_percent": body.get("battery_percent"),
-            "firmware_version": body.get("firmware_version"),
+            "state": state,
+            "battery_percent": battery,
+            "firmware_version": firmware,
             "updated_at": now_iso(),
         }
         with STORE.lock:
@@ -382,6 +475,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._require_device(device_id):
             return
         allowed = {"name", "eye_color", "voice", "agent_id"}
+        for field in sorted(set(body) & allowed):
+            if not isinstance(body[field], str):
+                return self._send_json(400, err_body("bad_request",
+                                                     f"config.{field} must be a string"))
         cfg = {k: body[k] for k in allowed if k in body}
         with STORE.lock:
             dev = STORE.devices.get(device_id)
@@ -398,6 +495,24 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(caps, dict):
             return self._send_json(400, err_body("bad_capabilities",
                                                  "body.capabilities must be an object"))
+        disp, audio = caps.get("display"), caps.get("audio")
+        if caps.get("protocol") != PROTOCOL_VERSION or not isinstance(disp, dict) or not isinstance(audio, dict):
+            return self._send_json(400, err_body("bad_capabilities",
+                                                 "capabilities.protocol must be 1 with display/audio objects"))
+        for key in ("width", "height", "color_depth_bpp"):
+            if not isinstance(disp.get(key), int) or isinstance(disp.get(key), bool) or disp.get(key, 0) < 1:
+                return self._send_json(400, err_body("bad_capabilities",
+                                                     f"capabilities.display.{key} must be a positive integer"))
+        if "touch" in disp and not isinstance(disp["touch"], bool):
+            return self._send_json(400, err_body("bad_capabilities",
+                                                 "capabilities.display.touch must be a boolean"))
+        if audio.get("format") not in ("pcm_s16le", "opus"):
+            return self._send_json(400, err_body("bad_capabilities",
+                                                 "capabilities.audio.format must be pcm_s16le|opus"))
+        for key in ("sample_rate_hz", "channels"):
+            if not isinstance(audio.get(key), int) or isinstance(audio.get(key), bool) or audio.get(key, 0) < 1:
+                return self._send_json(400, err_body("bad_capabilities",
+                                                     f"capabilities.audio.{key} must be a positive integer"))
         with STORE.lock:
             dev = STORE.devices.get(device_id)
             if dev is None:
@@ -420,13 +535,17 @@ class Handler(BaseHTTPRequestHandler):
     def _create_voice_session(self, device_id, body):
         if not self._require_device(device_id):
             return
+        language = body.get("language", "en")
+        if not isinstance(language, str) or not language:
+            return self._send_json(400, err_body("bad_request",
+                                                 "language must be a non-empty string"))
         sid = "voc-" + uuid.uuid4().hex[:12]
         with STORE.lock:
             STORE.sessions[sid] = {"device_id": device_id,
-                                   "language": body.get("language", "en"),
+                                   "language": language,
                                    "created_at": now_iso()}
         self._send_json(201, {"session_id": sid, "device_id": device_id,
-                              "language": body.get("language", "en"),
+                              "language": language,
                               "protocol": PROTOCOL_VERSION,
                               "ws_url": "/ws"})
 
@@ -439,7 +558,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(404, err_body("not_found", "unknown voice session"))
         # Mock ASR: the simulator sends recognised text; a real backend
         # would decode audio_b64 here instead.
-        text = str(body.get("text", ""))
+        if "text" in body and not isinstance(body["text"], str):
+            return self._send_json(400, err_body("bad_request", "text must be a string"))
+        if "language" in body and not isinstance(body["language"], str):
+            return self._send_json(400, err_body("bad_request", "language must be a string"))
+        text = body.get("text", "")
         self._send_json(200, {"session_id": session_id, "transcript": text,
                               "language": body.get("language", sess["language"]),
                               "confidence": 0.99, "mock": True})
@@ -447,10 +570,17 @@ class Handler(BaseHTTPRequestHandler):
     def _create_task(self, device_id, body):
         if not self._require_device(device_id):
             return
+        if set(body) - {"prompt"}:
+            return self._send_json(400, err_body("bad_request",
+                                                 "unknown field(s) in task create"))
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str) or not prompt:
+            return self._send_json(400, err_body("bad_request",
+                                                 "prompt must be a non-empty string"))
         tid = "tsk-" + uuid.uuid4().hex[:12]
         with STORE.lock:
             STORE.tasks[tid] = {"task_id": tid, "device_id": device_id,
-                                "prompt": str(body.get("prompt", "")),
+                                "prompt": prompt,
                                 "status": "queued", "polls": 0,
                                 "created_at": now_iso()}
         self._send_json(201, {"task_id": tid, "status": "queued"})
@@ -479,10 +609,21 @@ class Handler(BaseHTTPRequestHandler):
     def _create_notification(self, device_id, body):
         if not self._require_device(device_id):
             return
+        if set(body) - {"title", "body", "priority"}:
+            return self._send_json(400, err_body("bad_request",
+                                                 "unknown field(s) in notification create"))
+        for field in ("title", "body"):
+            if field in body and not isinstance(body[field], str):
+                return self._send_json(400, err_body("bad_request",
+                                                     f"{field} must be a string"))
+        priority = body.get("priority", "normal")
+        if priority not in ("low", "normal", "high"):
+            return self._send_json(400, err_body("bad_request",
+                                                 "priority must be low|normal|high"))
         nid = "ntf-" + uuid.uuid4().hex[:12]
         note = {"notification_id": nid, "device_id": device_id,
-                "title": str(body.get("title", "")), "body": str(body.get("body", "")),
-                "priority": body.get("priority", "normal"),
+                "title": body.get("title", ""), "body": body.get("body", ""),
+                "priority": priority,
                 "status": "pending", "created_at": now_iso()}
         with STORE.lock:
             STORE.notifications[nid] = note
@@ -511,11 +652,22 @@ class Handler(BaseHTTPRequestHandler):
     def _create_approval(self, device_id, body):
         if not self._require_device(device_id):
             return
+        if set(body) - {"action", "summary", "risk"}:
+            return self._send_json(400, err_body("bad_request",
+                                                 "unknown field(s) in approval create"))
+        for field in ("action", "summary"):
+            if field in body and not isinstance(body[field], str):
+                return self._send_json(400, err_body("bad_request",
+                                                     f"{field} must be a string"))
+        risk = body.get("risk", "low")
+        if risk not in ("low", "medium", "high"):
+            return self._send_json(400, err_body("bad_request",
+                                                 "risk must be low|medium|high"))
         aid = "apr-" + uuid.uuid4().hex[:12]
         approval = {"approval_id": aid, "device_id": device_id,
-                    "action": str(body.get("action", "")),
-                    "summary": str(body.get("summary", "")),
-                    "risk": body.get("risk", "low"),
+                    "action": body.get("action", ""),
+                    "summary": body.get("summary", ""),
+                    "risk": risk,
                     "status": "pending", "created_at": now_iso()}
         with STORE.lock:
             STORE.approvals[aid] = approval
@@ -540,7 +692,10 @@ class Handler(BaseHTTPRequestHandler):
         # never from the device token alone. See docs/API.md.
         if not self._require_device(device_id):
             return
-        decision = str(body.get("decision", ""))
+        if set(body) - {"decision"}:
+            return self._send_json(400, err_body("bad_decision",
+                                                 "unknown field(s) in decision body"))
+        decision = body.get("decision")
         if decision not in ("approve", "deny"):
             return self._send_json(400, err_body("bad_decision",
                                                  "decision must be approve|deny"))
@@ -597,15 +752,46 @@ class Handler(BaseHTTPRequestHandler):
             send({"v": PROTOCOL_VERSION, "type": "hello_ack",
                   "device_id": device_id, "protocol": PROTOCOL_VERSION})
             audio_frames = {}
+            frag_opcode, frag_payload = None, bytearray()
             while True:
-                opcode, payload = ws_read_frame(sock)
-                if opcode == 0x8:   # close
+                if STORE.device_for_token(token) != device_id:
+                    break  # revoked/rotated while connected: drop channel
+                opcode, payload, fin = ws_read_frame(sock)
+                if opcode == 0x8:   # close: echo close, then end
+                    with send_lock:
+                        ws_send_frame(sock, 0x8, payload)
                     break
-                if opcode == 0x9:   # ping -> pong
+                if opcode == 0x9:   # ping -> pong (payload echoed per RFC)
                     with send_lock:
                         ws_send_frame(sock, 0xA, payload)
                     continue
-                if opcode != 0x1:
+                if opcode == 0xA:   # pong: ignore
+                    continue
+                if opcode == 0x0:   # continuation
+                    if frag_opcode is None:
+                        send({"v": PROTOCOL_VERSION, "type": "error",
+                              "code": "bad_fragment"})
+                        continue
+                    frag_payload.extend(payload)
+                    if len(frag_payload) > MAX_WS_PAYLOAD:
+                        break
+                    if not fin:
+                        continue
+                    opcode, payload = frag_opcode, bytes(frag_payload)
+                    frag_opcode, frag_payload = None, bytearray()
+                elif not fin:       # first fragment of a split message
+                    frag_opcode, frag_payload = opcode, bytearray(payload)
+                    continue
+                elif frag_opcode is not None:
+                    send({"v": PROTOCOL_VERSION, "type": "error",
+                          "code": "bad_fragment"})
+                    frag_opcode, frag_payload = None, bytearray()
+                if opcode != 0x1 and opcode != 0x2:
+                    continue
+                if opcode == 0x2:
+                    send({"v": PROTOCOL_VERSION, "type": "error",
+                          "code": "bad_json",
+                          "message": "binary frames are not part of protocol v1 text contract"})
                     continue
                 try:
                     msg = json.loads(payload.decode())
@@ -616,6 +802,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(msg, dict):
                     send({"v": PROTOCOL_VERSION, "type": "error",
                           "code": "bad_json"})
+                    continue
+                if msg.get("v", PROTOCOL_VERSION) != PROTOCOL_VERSION:
+                    send({"v": PROTOCOL_VERSION, "type": "error",
+                          "code": "unsupported_version"})
                     continue
                 mtype = msg.get("type")
                 sid = msg.get("session_id", "")

@@ -17,6 +17,10 @@ typedef struct {
     int width, height;
 } fb_lvgl_view_t;
 
+/* Creates the lv_img child of `parent`, stores it in view->img, and points
+ * it at the caller-owned `pixels` backing store (width*height RGB565).
+ * Returns false on bad args / allocation failure. Caller owns both the
+ * backing store and the LVGL object tree (parent). */
 bool fb_lvgl_view_init(fb_lvgl_view_t *view, struct _lv_obj_t *parent, int width,
                        int height, uint16_t *pixels, size_t pixels_cap);
 void fb_lvgl_view_update(fb_lvgl_view_t *view, const fb_face_params_t *params,

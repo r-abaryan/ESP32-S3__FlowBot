@@ -7,9 +7,22 @@ FlowSynt endpoints; the real service must adopt or adapt these.
 
 - Version field: every WebSocket message carries `"v": 1`.
 - Errors (HTTP): `{"error": {"code": "<snake_case>", "message": "<text>"}}` with a matching HTTP status.
-- Auth: device pairing exchanges a one-time pairing code for `device_id` + access/refresh tokens; then `Authorization: Bearer <access_token>` on **every** HTTP and WebSocket request. `?token=` is **refused** (URLs leak into logs) — the mock returns 401 and contract tests assert it. Tokens are runtime-provisioned secrets — never commit them. Refresh tokens are single-use/rotated; `POST …/auth/revoke` kills a device's tokens.
+- Auth: device pairing exchanges a one-time pairing code for `device_id` + access/refresh tokens; then `Authorization: Bearer <access_token>` on **every** HTTP and WebSocket request. `?token=` is **refused** (URLs leak into logs) — the mock returns 401 and contract tests assert it. Tokens are runtime-provisioned secrets — never commit them. Refresh tokens are single-use/rotated — rotation also invalidates every prior access token atomically; `POST …/auth/revoke` kills a device's tokens **and closes its live WebSocket**.
 
 Machine-readable contract: `schemas/protocol-v1.schema.json` (shared by mock + tests). `tests/test_protocol_contract.py` validates live mock payloads against it.
+
+**Validation (mock, v1):** request bodies are strict — unknown fields, wrong
+JSON types (incl. booleans where integers are required), out-of-range
+`battery_percent`, unknown `state`/`priority`/`risk`/`format` values,
+non-string pairing/refresh tokens, and empty `prompt`/`pairing_code` are
+rejected with structured 400 `{"error":{"code":"bad_request"|"bad_status"|"bad_capabilities",…}}`.
+`battery_percent: null` is accepted (schema allows it: "unknown yet").
+HTTP bodies are capped at 1 MiB; oversized `Content-Length` is refused
+immediately (400 `bad_json`) without reading the body. Duplicate JSON keys
+follow Python `json` last-wins semantics (documented, not relied upon).
+`GET …/status` returns the stored record including server-added
+`device_id`/`updated_at` (schema `statusResponse`); `statusBody` constrains
+only the request.
 
 ## HTTP (mock base: `http://127.0.0.1:8765`)
 
@@ -42,6 +55,20 @@ Container: `{"v": 1, "type": "<type>", …}`. Names are defined once in
 backend cannot drift.
 
 Device → server: `ping`, `voice.start`, `voice.audio`, `voice.end`, `approval.decision`
+
+Reserved names (`agent.assignment`, `device.config`) are **not** in v1: they
+were removed from `wsEnvelope` in the 2026-12-27 review so the schema, this
+document and `protocol.h` name exactly the same set. Reintroduce only with a
+protocol version bump.
+
+WebSocket rules (mock-enforced, required of any real peer): client frames
+MUST be masked (RFC 6455); a single frame/document is capped at 1 MiB;
+fragmented messages (FIN=0 + continuation) are reassembled up to the cap;
+`ping` is answered with a `pong` echoing the payload; `close` is echoed;
+binary frames are refused with an `error` frame (v1 text contract only);
+messages with `v != 1` get `{"type":"error","code":"unsupported_version"}`
+and the connection survives; after revocation or refresh rotation the old
+connection is dropped (no further pongs/pushes).
 
 Server → device: `hello_ack`, `pong`, `voice.ready`, `voice.transcript`, `agent.state` (carries a state name parseable by `fb_agent_state_from_name`), `notification`, `approval.request`, `approval.decided`, `approval.decision_received`, `error`
 

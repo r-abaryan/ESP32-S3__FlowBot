@@ -56,8 +56,15 @@
 #define FB_PIN_RGB_LED    42 /* single-line RGB LED data */
 /* MicroSD (vendor): CLK38 CMD40 D0 39 D1 41 D2 48 D3 47 — not used yet. */
 
-/* Audio codec part number is NOT stated in the vendor parameters table
- * read so far (vendor notes xiaozhi support; codec model unverified). */
-#define FB_BOARD_AUDIO_CODEC_VERIFIED 0
+/* Audio codec: the vendor parameters table does not name it, but the
+ * official ES3C28P schematic PDF (lcdwiki.com/res/ES3C28P/,
+ * 2.8inch_ESP32-S3_Display_Schematic.pdf, read 2026-12-27) labels U5
+ * "ES8311" (I2C codec, AU_SCL/AU_SDA shared bus) and U6 the SC8002B
+ * speaker amplifier (AUDIO_EN = GPIO1, low-enabled). Still
+ * DOCUMENTED-NOT-VERIFIED: treat ES8311/SC8002B as the strong working
+ * hypothesis, confirm the silkscreen/codec I2C probe on the unit. */
+#define FB_BOARD_AUDIO_CODEC "ES8311"
+#define FB_BOARD_AUDIO_AMP "SC8002B"
+#define FB_BOARD_AUDIO_CODEC_VERIFIED 0 /* 1 only after physical probe */
 
 #endif /* FLOWBOT_BOARD_ES3C28P_H */

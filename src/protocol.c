@@ -4,6 +4,8 @@
 #include <string.h>
 
 bool fb_state_from_name(const char *name, fb_state_t *out) {
+    /* Exact, case-sensitive match: wire names are lowercase by contract
+     * (protocol.h). *out is left untouched on any failure. */
     if (!name || !out) return false;
     for (int i = 0; i < (int)FB_STATE_COUNT; i++) {
         if (strcmp(name, fb_state_name((fb_state_t)i)) == 0) {

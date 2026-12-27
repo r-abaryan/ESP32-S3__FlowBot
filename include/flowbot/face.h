@@ -34,8 +34,8 @@ typedef enum {
 typedef struct {
     char name[32];          /* Bot display name, e.g. "FlowBot". */
     uint8_t eye_r, eye_g, eye_b; /* Iris colour. */
-    float eye_size;         /* Relative eye size, ~0.7..1.4 (1.0 = default). */
-    float eye_spacing;      /* Relative eye spacing, ~0.7..1.5 (1.0 = default). */
+    float eye_size;         /* Relative eye size, 0.5..2.0 enforced (1.0 = default). */
+    float eye_spacing;      /* Relative eye spacing, 0.5..2.0 enforced (1.0 = default). */
     bool blink_enabled;     /* Set false only for tests/portraits. */
 } fb_config_t;
 

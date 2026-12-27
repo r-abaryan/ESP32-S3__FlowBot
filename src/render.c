@@ -10,6 +10,7 @@
 #include "flowbot/render.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,9 +25,16 @@ static float weight(float v) { return clampf(v, 0.0f, 1.0f); }
 
 bool fb_framebuffer_init(fb_framebuffer_t *fb, int width, int height) {
     if (!fb || width <= 0 || height <= 0) return false;
+    /* Reject absurd sizes before the multiplication can overflow size_t
+     * (width*height*3 must fit comfortably; caps are far above any
+     * supported panel, e.g. 320x240). */
+    if (width > 16384 || height > 16384) return false;
+    size_t count = (size_t)width * (size_t)height;
+    if (count > SIZE_MAX / 3) return false;
     fb->width = width;
     fb->height = height;
-    fb->pixels = (uint8_t *)calloc((size_t)width * (size_t)height, 3);
+    fb->pixels = (uint8_t *)calloc(count, 3);
+    if (!fb->pixels) { fb->width = fb->height = 0; }
     return fb->pixels != NULL;
 }
 

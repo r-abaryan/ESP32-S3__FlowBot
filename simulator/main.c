@@ -23,6 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 #include "flowbot/face.h"
 #include "flowbot/render.h"
@@ -360,9 +363,26 @@ static bool write_ppm(const char *path, const fb_framebuffer_t *fb) {
 }
 
 static int run_headless(const char *out_dir, int width, int height) {
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd), "mkdir -p \"%s\"", out_dir);
-    if (system(cmd) != 0) { fprintf(stderr, "cannot create %s\n", out_dir); return 2; }
+    /* mkdir via POSIX calls, never system(): out_dir must not be able to
+     * inject shell syntax. */
+    {
+        char tmpl[1024];
+        snprintf(tmpl, sizeof(tmpl), "%s", out_dir);
+        for (size_t i = 1; tmpl[i]; i++) {
+            if (tmpl[i] == '/') {
+                tmpl[i] = '\0';
+                if (mkdir(tmpl, 0777) != 0 && errno != EEXIST) {
+                    fprintf(stderr, "cannot create %s\n", out_dir);
+                    return 2;
+                }
+                tmpl[i] = '/';
+            }
+        }
+        if (mkdir(tmpl, 0777) != 0 && errno != EEXIST) {
+            fprintf(stderr, "cannot create %s\n", out_dir);
+            return 2;
+        }
+    }
 
     fb_config_t cfg;
     fb_config_default(&cfg);

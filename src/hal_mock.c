@@ -15,7 +15,11 @@ static fb_hal_result_t disp_flush(void *ctx, int x, int y, int w, int h,
                                   const uint16_t *pixels) {
     fb_hal_mock_state_t *s = as_state(ctx);
     if (!s || !pixels || w <= 0 || h <= 0) return FB_HAL_ERR_INVALID;
-    (void)x; (void)y;
+    /* Partial flushes must land inside the logical panel; out-of-bounds
+     * rectangles are caller bugs, not silent pixel counts. */
+    if (x < 0 || y < 0 || x + w > s->display_info.width ||
+        y + h > s->display_info.height)
+        return FB_HAL_ERR_INVALID;
     s->flush_calls++;
     s->flushed_pixels += (uint32_t)w * (uint32_t)h;
     return FB_HAL_OK;
@@ -95,7 +99,7 @@ static fb_hal_result_t power_batt(void *ctx, int *out) {
     fb_hal_mock_state_t *s = as_state(ctx);
     if (!s || !out) return FB_HAL_ERR_INVALID;
     if (s->battery_percent < 0) return FB_HAL_ERR_NO_DATA;
-    *out = s->battery_percent;
+    *out = s->battery_percent > 100 ? 100 : s->battery_percent;
     return FB_HAL_OK;
 }
 static fb_hal_result_t power_usb(void *ctx, bool *out) {

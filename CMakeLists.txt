@@ -55,6 +55,12 @@ if(FLOWBOT_BUILD_TESTS)
     add_executable(flowbot_hal_tests tests/test_hal.c)
     target_link_libraries(flowbot_hal_tests PRIVATE flowbot_core)
     add_test(NAME hal_mock COMMAND flowbot_hal_tests)
+    add_executable(flowbot_protocol_tests tests/test_protocol.c)
+    target_link_libraries(flowbot_protocol_tests PRIVATE flowbot_core)
+    add_test(NAME protocol_core COMMAND flowbot_protocol_tests)
+    add_executable(flowbot_edge_tests tests/test_edge.c)
+    target_link_libraries(flowbot_edge_tests PRIVATE flowbot_core)
+    add_test(NAME edge_cases COMMAND flowbot_edge_tests)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -65,4 +71,7 @@ if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m
     add_test(NAME protocol_contract
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_protocol_contract.py)
     set_tests_properties(protocol_contract PROPERTIES TIMEOUT 60)
+    add_test(NAME fault_injection
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fault_injection.py)
+    set_tests_properties(fault_injection PROPERTIES TIMEOUT 120)
 endif()

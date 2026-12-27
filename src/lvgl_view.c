@@ -60,18 +60,19 @@ bool fb_lvgl_view_init(fb_lvgl_view_t *view, lv_obj_t *parent, int width,
         pixels_cap < (size_t)width * (size_t)height) return false;
     memset(view, 0, sizeof(*view));
     view->width = width; view->height = height; view->pixels = pixels;
+    view->img = lv_img_create(parent);
+    if (!view->img) return false;
     lv_img_set_src(view->img, &(lv_img_dsc_t){
         .header.cf = LV_IMG_CF_TRUE_COLOR, .header.w = (uint16_t)width,
         .header.h = (uint16_t)height, .data_size = (uint32_t)(width * height * 2),
         .data = (const uint8_t *)pixels});
     lv_obj_set_pos(view->img, 0, 0);
-    lv_obj_set_parent(view->img, parent);
     return true;
 }
 
 void fb_lvgl_view_update(fb_lvgl_view_t *view, const fb_face_params_t *p,
                          const fb_config_t *config) {
-    if (!view || !view->pixels || !p || !config) return;
+    if (!view || !view->pixels || !view->img || !p || !config) return;
     const int W = view->width, H = view->height;
     uint16_t bg = rgb565(p->bg_r * 0.55f + 0.035f, p->bg_g * 0.55f + 0.045f,
                          p->bg_b * 0.55f + 0.070f);

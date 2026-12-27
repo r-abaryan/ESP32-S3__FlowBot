@@ -1,9 +1,9 @@
 /*
  * FlowBot ESP32-S3 firmware entry point (foundation skeleton).
  *
- * Status: NOT YET BUILD-VERIFIED against ESP-IDF and NOT YET RUN ON
- * HARDWARE. The exact board (display/touch/audio drivers, LVGL version)
- * is to be confirmed; see docs/ARCHITECTURE.md and firmware/README.md.
+ * Status: COMPILES in CI under pinned ESP-IDF v5.3.2 (esp32s3), NOT YET
+ * RUN ON HARDWARE. Real display/touch/audio drivers and the LVGL version
+ * still need the physical board; see docs/BOARD.md and firmware/README.md.
  *
  * What this file does today:
  *   - boots, logs identity/config,
@@ -52,11 +52,13 @@ static void face_task(void *arg) {
     fb_face_t *face = (fb_face_t *)arg;
     size_t idx = 0;
     uint32_t elapsed_in_state = 0;
+    int64_t last_us = 0; /* local: a function-static would leak the
+                            previous boot's timestamp if the task were
+                            ever recreated, and be shared state */
 
     ESP_LOGI(TAG, "face task running (protocol v%d)", FB_PROTOCOL_VERSION);
     while (1) {
         int64_t now_us = esp_timer_get_time();
-        static int64_t last_us = 0;
         uint32_t dt_ms = FACE_TICK_MS;
         if (last_us != 0) {
             dt_ms = (uint32_t)((now_us - last_us) / 1000);
@@ -65,10 +67,11 @@ static void face_task(void *arg) {
         }
         last_us = now_us;
 
-        /* TODO(board): display flush of face->params via the LVGL view
-         * goes here. Until the board is confirmed there is no display
-         * to flush to, so params are simply computed (and periodically
-         * logged) exactly as on desktop. */
+        /* Display flush of face->params via the LVGL view goes here once
+         * the real panel driver lands (docs/BOARD.md checklist). Until
+         * then params are computed (and periodically logged) exactly as
+         * on desktop, so the timing path is exercised but nothing is
+         * shown and frame rate on device remains UNVERIFIED. */
         fb_face_update(face, dt_ms, 0.0f);
 
         elapsed_in_state += dt_ms;

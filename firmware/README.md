@@ -4,7 +4,7 @@
 CI job `firmware` builds this tree and uploads `.bin/.elf/flash_args`; a green compile is not a device verification. Do not describe this as working firmware on the board.
 
 ## Target board
-Provisional LCDWIKI ES3C28P (ESP32-S3 N16R8, 16MB flash/8MB PSRAM, 320x240 landscape default). Vendor-documented ILI9341V/FT6336G + GPIO table: `../include/flowbot/board_es3c28p.h` / `../docs/BOARD.md` — documented-not-verified until the physical unit confirms them.
+Provisional LCDWIKI ES3C28P (ESP32-S3 N16R8, 16MB flash/8MB PSRAM, 320x240 landscape default). Vendor-documented ILI9341V/FT6336G/ES8311(+SC8002B amp, per vendor schematic) + GPIO table: `../include/flowbot/board_es3c28p.h` / `../docs/BOARD.md` — documented-not-verified until the physical unit confirms them (`../docs/HARDWARE-BRINGUP.md`).
 
 ## What exists
 - `main/main.c`: boots, logs identity (`fb_config_t` defaults: name "FlowBot", eye RGB 64/196/255), runs the shared face engine (`../../src/face.c` etc., compiled unchanged) on a FreeRTOS task ticking ~16 ms from `esp_timer` with clamped `dt`, cycling states as a smoke test.

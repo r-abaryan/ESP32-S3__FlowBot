@@ -51,11 +51,16 @@ void fb_config_default(fb_config_t *config) {
 
 bool fb_config_validate(const fb_config_t *config) {
     if (!config) return false;
-    if (config->name[0] == '\0') return false;
+    /* name must be NUL-terminated within its fixed field; a fully-packed
+     * 32-byte name would make every %s user read out of bounds. */
+    bool terminated = false;
+    for (size_t i = 0; i < sizeof(config->name); i++) {
+        if (config->name[i] == '\0') { terminated = (i > 0); break; }
+    }
+    if (!terminated) return false;
+    if (!isfinite(config->eye_size) || !isfinite(config->eye_spacing)) return false;
     if (config->eye_size < 0.5f || config->eye_size > 2.0f) return false;
     if (config->eye_spacing < 0.5f || config->eye_spacing > 2.0f) return false;
-    if (!(config->eye_size == config->eye_size)) return false; /* NaN */
-    if (!(config->eye_spacing == config->eye_spacing)) return false;
     return true;
 }
 
