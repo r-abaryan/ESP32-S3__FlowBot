@@ -17,7 +17,7 @@ endif()
 
 # Shared, hardware-independent animation/rendering core.
 # The ESP32-S3 firmware compiles src/face.c unchanged (see firmware/).
-add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c)
+add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c)
 target_include_directories(flowbot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_library(MATH_LIBRARY m)
 if(MATH_LIBRARY)
@@ -49,6 +49,9 @@ if(FLOWBOT_BUILD_TESTS)
     add_executable(flowbot_tests tests/test_face.c)
     target_link_libraries(flowbot_tests PRIVATE flowbot_core)
     add_test(NAME face_core COMMAND flowbot_tests)
+    add_executable(flowbot_voice_tests tests/test_voice.c)
+    target_link_libraries(flowbot_voice_tests PRIVATE flowbot_core)
+    add_test(NAME voice_core COMMAND flowbot_voice_tests)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
