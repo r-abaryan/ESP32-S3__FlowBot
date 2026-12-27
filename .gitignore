@@ -20,3 +20,6 @@ firmware/dependencies.lock
 .idea/
 *.swp
 .DS_Store
+
+# Pinned LVGL sources (fetched+hash-verified at configure; see third_party/)
+third_party/lvgl-src/

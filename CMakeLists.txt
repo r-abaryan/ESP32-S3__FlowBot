@@ -17,7 +17,7 @@ endif()
 
 # Shared, hardware-independent animation/rendering core.
 # The ESP32-S3 firmware compiles src/face.c unchanged (see firmware/).
-add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c)
+add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c)
 target_include_directories(flowbot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_library(MATH_LIBRARY m)
 if(MATH_LIBRARY)
@@ -45,10 +45,33 @@ if(FLOWBOT_BUILD_SIMULATOR)
     endif()
 endif()
 
+include(third_party/FetchLVGL.cmake)
+
 if(FLOWBOT_BUILD_TESTS)
     add_executable(flowbot_tests tests/test_face.c)
     target_link_libraries(flowbot_tests PRIVATE flowbot_core)
     add_test(NAME face_core COMMAND flowbot_tests)
+    add_executable(flowbot_paint_tests tests/test_lvgl_paint.c)
+    target_link_libraries(flowbot_paint_tests PRIVATE flowbot_core)
+    add_test(NAME paint_core COMMAND flowbot_paint_tests)
+    if(FLOWBOT_ENABLE_LVGL)
+        # The LVGL-gated view compiles separately so the shared core stays
+        # LVGL-free for every other target (host, sanitizers, firmware).
+        add_library(flowbot_lvgl_view STATIC src/lvgl_view.c)
+        target_include_directories(flowbot_lvgl_view PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_include_directories(flowbot_lvgl_view PRIVATE
+            ${FLOWBOT_LVGL_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lv_conf_host)
+        target_compile_definitions(flowbot_lvgl_view PUBLIC FB_HAVE_LVGL)
+        target_compile_definitions(flowbot_lvgl_view PRIVATE LV_CONF_INCLUDE_SIMPLE)
+        target_link_libraries(flowbot_lvgl_view PUBLIC flowbot_core lvgl_host)
+        add_executable(flowbot_lvgl_view_tests tests/test_lvgl_view.c)
+        target_include_directories(flowbot_lvgl_view_tests PRIVATE
+            ${FLOWBOT_LVGL_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lv_conf_host)
+        target_compile_definitions(flowbot_lvgl_view_tests PRIVATE FB_HAVE_LVGL LV_CONF_INCLUDE_SIMPLE)
+        target_link_libraries(flowbot_lvgl_view_tests PRIVATE flowbot_lvgl_view)
+        add_test(NAME lvgl_view COMMAND flowbot_lvgl_view_tests)
+    endif()
     add_executable(flowbot_voice_tests tests/test_voice.c)
     target_link_libraries(flowbot_voice_tests PRIVATE flowbot_core)
     add_test(NAME voice_core COMMAND flowbot_voice_tests)
