@@ -217,14 +217,29 @@ static void draw_controls(fb_framebuffer_t *fb, fb_state_t state,
               150, 165, 185);
 }
 
-/* ---------- simulated conversation sequencing ---------- */
+/* ---------- simulated conversation sequencing ----------
+ * The production voice core (src/voice.c) is event-driven and owns NO
+ * timers: it advances only on explicit events. Every delay below lives in
+ * this simulator-only demo adapter, which plays the combined role of mic
+ * driver, network transport and mock backend. None of this timing may move
+ * into the shared core: the device firmware drives the same voice events
+ * from real capture/playback/network completions instead. */
 typedef enum { SEQ_NONE, SEQ_THINKING, SEQ_SPEAKING, SEQ_SUCCESS } seq_phase_t;
+
+/* Demo-adapter turn latencies (simulator only, milliseconds). */
+#define SIM_THINK_MS 1500u
+#define SIM_SPEAK_MS 3500u
+#define SIM_SUCCESS_MS 1800u
 
 typedef struct {
     bool demo_on;
     int demo_idx;
     uint64_t demo_elapsed_ms;
     bool ptt_active;
+    uint32_t ptt_hold_remainder_ms; /* held time below one PCM frame */
+    uint32_t session;               /* owning session id of the live turn */
+    int16_t pcm_scratch[FB_VOICE_FRAME_SAMPLES]; /* synth mic frame */
+    uint64_t synth_sample_no;       /* synth time base in samples */
     seq_phase_t seq;
     uint64_t seq_elapsed_ms;
     fb_voice_t voice; /* hardware-independent PTT/turn state, fed by sim mic */
@@ -240,37 +255,48 @@ static const struct { fb_state_t state; uint32_t ms; } demo_script[] = {
 
 static void sim_set_state(fb_face_t *face, sim_control_t *ctl, fb_state_t s) {
     ctl->seq = SEQ_NONE;
+    ctl->seq_elapsed_ms = 0;
     ctl->demo_on = false;
+    ctl->ptt_active = false;
+    ctl->session = 0;
     fb_voice_cancel(&ctl->voice);
-    ctl->voice.thinking_ms = 1500;
-    ctl->voice.speaking_ms = 3500;
     fb_face_set_state(face, s);
 }
 
 static void sim_ptt_begin(fb_face_t *face, sim_control_t *ctl) {
     /* Barge-in safe: starting to talk while speaking counts as an
      * interruption in the voice machine, matching device behaviour. */
-    fb_voice_ptt_begin(&ctl->voice);
+    if (ctl->voice.state == FB_VOICE_ERROR)
+        fb_voice_reset(&ctl->voice);
+    if (fb_voice_ptt_begin(&ctl->voice, 0) != FB_VOICE_OK)
+        return;
+    ctl->session = ctl->voice.session_id;
+    fb_voice_capture_started(&ctl->voice, ctl->session);
     ctl->ptt_active = true;
+    ctl->ptt_hold_remainder_ms = 0;
     ctl->demo_on = false;
     ctl->seq = SEQ_NONE;
+    ctl->seq_elapsed_ms = 0;
     fb_face_set_state(face, FB_STATE_LISTENING);
 }
 
 static void sim_ptt_end(fb_face_t *face, sim_control_t *ctl) {
     if (!ctl->ptt_active) return;
     ctl->ptt_active = false;
-    if (fb_voice_ptt_end(&ctl->voice)) {
-        if (ctl->voice.state == FB_VOICE_THINKING) {
-            ctl->seq = SEQ_THINKING;
-            ctl->seq_elapsed_ms = 0;
-            fb_face_set_state(face, FB_STATE_THINKING);
-        } else {
-            ctl->seq = SEQ_NONE;
-            fb_face_set_state(face, FB_STATE_IDLE);
-        }
+    /* Release with captured audio: the demo adapter plays the uploader and
+     * marks the request submitted, exactly as the device network task
+     * would after uploading the queued frames. */
+    if (fb_voice_ptt_end(&ctl->voice, ctl->session) == FB_VOICE_OK &&
+        ctl->voice.state == FB_VOICE_THINKING) {
+        fb_voice_frame_t drop;
+        while (fb_voice_pop_frame(&ctl->voice, &drop)) { (void)drop; }
+        fb_voice_request_submitted(&ctl->voice, ctl->session);
+        ctl->seq = SEQ_THINKING;
+        ctl->seq_elapsed_ms = 0;
+        fb_face_set_state(face, FB_STATE_THINKING);
     } else {
         ctl->seq = SEQ_NONE;
+        ctl->session = 0;
         fb_face_set_state(face, FB_STATE_IDLE);
     }
 }
@@ -278,7 +304,9 @@ static void sim_ptt_end(fb_face_t *face, sim_control_t *ctl) {
 static void sim_demo_toggle(fb_face_t *face, sim_control_t *ctl) {
     ctl->demo_on = !ctl->demo_on;
     ctl->seq = SEQ_NONE;
+    ctl->seq_elapsed_ms = 0;
     ctl->ptt_active = false;
+    ctl->session = 0;
     fb_voice_cancel(&ctl->voice);
     if (ctl->demo_on) {
         ctl->demo_idx = 0;
@@ -290,10 +318,34 @@ static void sim_demo_toggle(fb_face_t *face, sim_control_t *ctl) {
 /* Simulated microphone level while listening (no real audio input yet). */
 static float simulated_mic_level(uint64_t now_ms);
 
+/* Synthesise one 20 ms frame of fake microphone audio (440 Hz tone
+ * amplitude-modulated by the simulated mic level). Simulator only. */
+static void sim_synth_frame(sim_control_t *ctl, float level) {
+    for (size_t i = 0; i < FB_VOICE_FRAME_SAMPLES; i++) {
+        float t = (float)ctl->synth_sample_no / (float)FB_VOICE_SAMPLE_RATE_HZ;
+        float s = sinf(t * 6.2831853f * 440.0f) * level;
+        if (s > 1.0f) s = 1.0f;
+        if (s < -1.0f) s = -1.0f;
+        ctl->pcm_scratch[i] = (int16_t)(s * 30000.0f);
+        ctl->synth_sample_no++;
+    }
+}
+
 static void sim_update_control(fb_face_t *face, sim_control_t *ctl, uint32_t dt_ms) {
     if (ctl->ptt_active) {
-        /* Keep capture timing honest while the button is held: feed a
-         * simulated 16 kHz mono tick so samples/frames advance. */
+        /* While held, the demo adapter plays the mic driver: every 20 ms
+         * of held time produces one real PCM frame with authoritative
+         * sample counts, then the mock uploader drains the queue. */
+        ctl->ptt_hold_remainder_ms += dt_ms;
+        while (ctl->ptt_hold_remainder_ms >= FB_VOICE_FRAME_MS) {
+            ctl->ptt_hold_remainder_ms -= FB_VOICE_FRAME_MS;
+            float lvl = simulated_mic_level(face->time_ms);
+            sim_synth_frame(ctl, lvl);
+            fb_voice_feed_pcm(&ctl->voice, ctl->session,
+                              ctl->pcm_scratch, FB_VOICE_FRAME_SAMPLES);
+            fb_voice_frame_t uploaded;
+            while (fb_voice_pop_frame(&ctl->voice, &uploaded)) { (void)uploaded; }
+        }
         fb_voice_update(&ctl->voice, dt_ms, simulated_mic_level(face->time_ms));
         return;
     }
@@ -307,29 +359,31 @@ static void sim_update_control(fb_face_t *face, sim_control_t *ctl, uint32_t dt_
         return;
     }
     if (ctl->seq == SEQ_NONE) return;
+    /* The demo adapter plays the backend here: after SIM_THINK_MS the
+     * mock response arrives, playback runs for SIM_SPEAK_MS, then the turn
+     * completes. Every transition is an explicit voice event, exactly as
+     * the device client will drive them from real network callbacks. */
     ctl->seq_elapsed_ms += dt_ms;
-    fb_voice_update(&ctl->voice, dt_ms,
-                    face->state == FB_STATE_SPEAKING ? 0.5f : 0.0f);
+    fb_voice_update(&ctl->voice, dt_ms, 0.0f);
     switch (ctl->seq) {
         case SEQ_THINKING:
-            if (ctl->seq_elapsed_ms >= 1500) {
+            if (ctl->seq_elapsed_ms >= SIM_THINK_MS) {
                 ctl->seq = SEQ_SPEAKING; ctl->seq_elapsed_ms = 0;
-                ctl->voice.state = FB_VOICE_SPEAKING;
-                ctl->voice.elapsed_ms = 0;
+                fb_voice_response_started(&ctl->voice, ctl->session);
+                fb_voice_playback_started(&ctl->voice, ctl->session);
                 fb_face_set_state(face, FB_STATE_SPEAKING);
             }
             break;
         case SEQ_SPEAKING:
-            if (ctl->seq_elapsed_ms >= 3500) {
+            if (ctl->seq_elapsed_ms >= SIM_SPEAK_MS) {
                 ctl->seq = SEQ_SUCCESS; ctl->seq_elapsed_ms = 0;
-                ctl->voice.state = FB_VOICE_IDLE;
-                ctl->voice.elapsed_ms = 0;
-                ctl->voice.level = 0.0f;
+                fb_voice_playback_completed(&ctl->voice, ctl->session);
+                ctl->session = 0;
                 fb_face_set_state(face, FB_STATE_SUCCESS);
             }
             break;
         case SEQ_SUCCESS:
-            if (ctl->seq_elapsed_ms >= 1800) {
+            if (ctl->seq_elapsed_ms >= SIM_SUCCESS_MS) {
                 ctl->seq = SEQ_NONE;
                 fb_face_set_state(face, FB_STATE_IDLE);
             }
@@ -483,8 +537,6 @@ static int run_interactive(int logical_w, int logical_h, int scale) {
     sim_control_t ctl;
     memset(&ctl, 0, sizeof(ctl));
     fb_voice_init(&ctl.voice);
-    ctl.voice.thinking_ms = 1500;
-    ctl.voice.speaking_ms = 3500;
 
     uint8_t *rgba = (uint8_t *)malloc((size_t)SIM_W * SIM_H * 4);
     if (!rgba) return 2;
