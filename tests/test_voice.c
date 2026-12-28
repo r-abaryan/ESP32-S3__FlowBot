@@ -146,17 +146,21 @@ int main(void) {
 
     /* Bounded queue: 33rd frame backpressured + counted, FIFO pop order. */
     begin_capture(&v, 16);
-    static int16_t frames[33][4];
-    for (int i = 0; i < 33; i++)
+    static int16_t frames[80][4];
+    for (int i = 0; i < 80; i++)
         for (int j = 0; j < 4; j++) frames[i][j] = (int16_t)(i * 10 + j);
     int ok_count = 0;
-    for (int i = 0; i < 33; i++)
+    for (int i = 0; i < 80; i++)
         if (fb_voice_feed_pcm(&v, 16, frames[i], 4) == FB_VOICE_OK) ok_count++;
-    CHECK(ok_count == FB_VOICE_QUEUE_FRAMES && v.frames_dropped == 1,
+    CHECK(ok_count == FB_VOICE_QUEUE_FRAMES && v.frames_dropped == 80 - FB_VOICE_QUEUE_FRAMES,
           "queue fills at capacity, overflow dropped+counted");
     fb_voice_frame_t fr;
-    CHECK(fb_voice_pop_frame(&v, &fr) && fr.seq == 0 && fr.samples == frames[0],
-          "pop FIFO head");
+    CHECK(fb_voice_pop_frame(&v, &fr) && fr.seq == 0 && fr.samples != frames[0] && fr.samples[0] == frames[0][0],
+          "pop FIFO head: owned copy, contents equal");
+    /* Caller scratch may be reused: mutating it must not affect copy. */
+    frames[0][0] = 12345;
+    CHECK(fr.samples[0] != 12345, "feed copies PCM (caller buffer reuse safe)");
+    fb_voice_frame_dispose(&fr);
     CHECK(fb_voice_feed_pcm(&v, 16, frames[0], 4) == FB_VOICE_OK, "space frees a slot");
     /* Sub-frame capture: duration still from samples. */
     fb_voice_cancel(&v);
@@ -174,6 +178,43 @@ int main(void) {
     CHECK(v.session_id == a + 1, "auto session ids increment");
     fb_voice_cancel(&v);
 
+
+    /* Priority-zero hardening (PR #2 follow-up). */
+    {
+        fb_voice_t w; fb_voice_init(&w);
+        /* Strict nonzero ids: wildcard 0 rejected by every async API. */
+        CHECK(fb_voice_ptt_begin(&w, 0) == FB_VOICE_OK && w.session_id == 1,
+              "auto id 1 issued");
+        CHECK(fb_voice_capture_started(&w, 0) == FB_VOICE_ERR_STALE_SESSION,
+              "wildcard capture_started rejected");
+        CHECK(fb_voice_feed_pcm(&w, 0, pcm, 320) == FB_VOICE_ERR_STALE_SESSION,
+              "wildcard feed rejected");
+        CHECK(fb_voice_capture_started(&w, 1) == FB_VOICE_OK, "exact id capture");
+        /* Oversized single frame: bounded, counted, not queued. */
+        static int16_t big[FB_VOICE_MAX_FRAME_SAMPLES + 1];
+        CHECK(fb_voice_feed_pcm(&w, 1, big, FB_VOICE_MAX_FRAME_SAMPLES + 1)
+                  == FB_VOICE_ERR_TOO_LARGE,
+              "oversized frame rejected");
+        CHECK(fb_voice_queued_frames(&w) == 0, "oversized frame not queued");
+        /* Session-scoped cancel rejects stale ids, accepts live id. */
+        CHECK(fb_voice_cancel_for(&w, 99) == FB_VOICE_ERR_STALE_SESSION,
+              "stale cancel rejected");
+        CHECK(fb_voice_cancel_for(&w, 1) == FB_VOICE_OK && w.state == FB_VOICE_IDLE,
+              "live cancel ok");
+        /* Retired id can never be reused (caller-chosen or auto). */
+        CHECK(fb_voice_ptt_begin(&w, 1) == FB_VOICE_ERR_STALE_SESSION,
+              "retired session id reuse forbidden");
+        /* Wraparound: force next id to UINT32_MAX; auto issues it, next
+         * auto-begin is exhausted rather than wrapping to 0/1. */
+        w.next_session_id = UINT32_MAX;
+        CHECK(fb_voice_ptt_begin(&w, 0) == FB_VOICE_OK && w.session_id == UINT32_MAX,
+              "auto id at UINT32_MAX issued");
+        fb_voice_cancel(&w);
+        CHECK(fb_voice_ptt_begin(&w, 0) == FB_VOICE_ERR_SESSION_EXHAUSTED,
+              "auto id space exhausted, no wrap");
+        CHECK(w.state == FB_VOICE_IDLE && w.session_id == 0,
+              "exhausted begin leaves idle");
+    }
     printf("voice: %d checks, %d failures\n", checks, failures);
     if (failures == 0) printf("ALL VOICE TESTS PASSED\n");
     return failures ? 1 : 0;

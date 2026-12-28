@@ -351,12 +351,28 @@ int main(void) {
                 fb_framebuffer_t screen;
                 CHECK(fb_framebuffer_init(&screen, SW, SH), "screen alloc");
                 settle(&face, FB_STATE_IDLE);
-                /* Under dummy/headless drivers RenderCopy may fail
-                 * while UpdateTexture succeeds; show() treats a
-                 * successful upload as success (see sdl_adapter.c). */
+                CHECK(p.rgba != NULL, "persistent RGBA32 staging buffer");
+                /* Strict presentation: UpdateTexture+RenderCopy+Present
+                 * must ALL succeed (dummy software renderer does). A
+                 * failed copy is a failed frame, never counted. */
+                bool shown = fb_sdl_presenter_show(&p, &screen, &face);
+                CHECK(shown, "presenter show ok (strict path)");
+                CHECK(p.frames == 1 && p.presented == 1 && p.failed == 0,
+                      "presenter frame counted only on success");
+                {
+                    Uint32 fmt = 0; int aw = 0, ah = 0;
+                    CHECK(p.texture &&
+                              SDL_QueryTexture(p.texture, &fmt, NULL,
+                                               &aw, &ah) == 0 &&
+                              fmt == SDL_PIXELFORMAT_RGBA32 && aw == SW &&
+                              ah == SH,
+                          "texture is SDL_PIXELFORMAT_RGBA32, window-sized");
+                }
+                uint8_t *staging = p.rgba;
                 CHECK(fb_sdl_presenter_show(&p, &screen, &face),
-                      "presenter show ok (upload path)");
-                CHECK(p.frames == 1, "presenter frame counted");
+                      "second show ok");
+                CHECK(p.rgba == staging && p.frames == 2,
+                      "staging buffer reused (no per-frame malloc)");
                 /* The composed screen must contain accent pixels now. */
                 double frac = frac_close_to(screen.pixels, SW, SH,
                                             33, 212, 237, 48);

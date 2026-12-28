@@ -26,7 +26,7 @@ jobs:
           ./build/flowbot_sim --headless --out build/shots
           ./build/flowbot_sim --headless --out build/shots-portrait --portrait
           ./build/flowbot_sim --headless --out build/shots-square --size 480
-          for d in build/shots build/shots-portrait build/shots-square; do mkdir -p "$d-png"; for f in "$d"/*.ppm; do python3 scripts/ppm2png.py "$f" "$d-png/$(basename "${f%.ppm}.png")"; done; done
+          for d in build/shots build/shots-portrait build/shots-square; do mkdir -p "$d-png"; for f in "$d"/*.ppm; do python3 scripts/ppm2png.py "$f" "$d-png/$(basename "${f%.ppm}.png")" --transparent; done; done
       - uses: actions/upload-artifact@v7
         with:
           name: face-stills
@@ -43,7 +43,7 @@ jobs:
       - name: Build and run tests under ASan/UBSan
         run: |
           sudo apt-get update && sudo apt-get install -y gcc
-          sudo apt-get update && sudo apt-get install -y gcc curl
+          sudo apt-get update && sudo apt-get install -y gcc curl libsdl2-dev
           mkdir -p build-san
           sh third_party/fetch_lvgl.sh third_party/lvgl-src
           LVGL_INC="-Ithird_party/lvgl-src -Ithird_party/lv_conf_host"
@@ -59,7 +59,10 @@ jobs:
           # The REAL LVGL-gated view compiled with FB_HAVE_LVGL against the
           # pinned sources (descriptor lifetime, dirty invalidation).
           gcc $CFLAGS -DFB_HAVE_LVGL -DLV_CONF_INCLUDE_SIMPLE $LVGL_INC tests/test_lvgl_view.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c $LVGL_SRC -o build-san/t_view -lm
-          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view
+          # SDL adapter under sanitizers too (dummy video driver; strict
+          # presentation path: update/copy failures would fail here).
+          gcc $CFLAGS -DFB_SIM_HAVE_SDL $(pkg-config --cflags sdl2) tests/test_sdl_adapter.c simulator/sdl_adapter.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_sdl -lm $(pkg-config --libs sdl2)
+          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view && SDL_VIDEODRIVER=dummy ./build-san/t_sdl
           python3 tests/test_mock_backend.py
           python3 tests/test_protocol_contract.py
           python3 tests/test_fault_injection.py

@@ -122,7 +122,10 @@ int fb_sim_render_stills(const char *out_dir, int width, int height,
 typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
-    SDL_Texture *texture; /* RGBA8888 streaming, window-sized */
+    SDL_Texture *texture; /* SDL_PIXELFORMAT_RGBA32 streaming, window-sized */
+    uint8_t *rgba;        /* persistent RGBA32 staging buffer (reused per frame) */
+    uint32_t presented;   /* frames fully presented (== frames) */
+    uint32_t failed;      /* frames rejected by UpdateTexture/RenderCopy */
     fb_sim_face_renderer_t face;
     int win_w, win_h;     /* texture/surface size in pixels */
     int face_h;           /* face region height (controls below) */
@@ -144,8 +147,10 @@ void fb_sdl_presenter_free(fb_sdl_presenter_t *p);
 /*
  * Paint the face into `screen` (win_w x win_h RGB888, caller-composed:
  * the caller draws controls/labels on top via draw_controls etc. before
- * presenting). Expands RGB888 -> RGBA8888, uploads, and presents.
- * Returns false on bad args / SDL error.
+ * presenting). Expands RGB888 -> RGBA32 into the persistent staging buffer, uploads,
+ * and presents. Returns false on bad args / ANY SDL error (update,
+ * copy or present); failed frames are counted in `failed`, never in
+ * `frames`. Callers must treat false as a rendering failure.
  */
 bool fb_sdl_presenter_show(fb_sdl_presenter_t *p, fb_framebuffer_t *screen,
                            const fb_face_t *face);

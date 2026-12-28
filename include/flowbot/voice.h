@@ -32,7 +32,10 @@ extern "C" {
 #define FB_VOICE_SAMPLE_RATE_HZ 16000
 #define FB_VOICE_FRAME_MS 20
 #define FB_VOICE_FRAME_SAMPLES 320 /* 20 ms at 16 kHz */
-#define FB_VOICE_QUEUE_FRAMES 32   /* bounded capture queue (backpressure) */
+#define FB_VOICE_QUEUE_FRAMES 64   /* bounded capture queue (backpressure) */
+#define FB_VOICE_MAX_FRAME_SAMPLES 16000 /* 1 s @16 kHz hard per-frame bound */
+#define FB_VOICE_QUEUE_MAX_SAMPLES 48000 /* 3 s @16 kHz queued-audio bound */
+#define FB_VOICE_PENDING_EVENTS 16       /* events queued while locked */
 
 typedef enum {
     FB_VOICE_IDLE = 0,
@@ -50,6 +53,9 @@ typedef enum {
     FB_VOICE_ERR_QUEUE_FULL,
     FB_VOICE_ERR_STALE_SESSION,
     FB_VOICE_ERR_EMPTY,
+    FB_VOICE_ERR_TOO_LARGE,          /* one frame exceeds the sample bound */
+    FB_VOICE_ERR_SESSION_EXHAUSTED,  /* auto session-id space exhausted */
+    FB_VOICE_ERR_NOMEM,              /* frame copy allocation failed */
 } fb_voice_result_t;
 
 typedef enum {
@@ -78,13 +84,32 @@ typedef enum {
 typedef void (*fb_voice_event_cb)(void *ctx, fb_voice_event_t event,
                                   uint32_t session_id);
 
-/* One queued capture frame. `samples` is caller-owned and must stay
- * valid until fb_voice_pop_frame() hands it to the uploader. */
+/* One queued capture frame. Ownership: fb_voice_feed_pcm() COPIES the
+ * caller's samples into voice-owned storage, so the caller may reuse or
+ * free its scratch buffer as soon as feed returns. fb_voice_pop_frame()
+ * TRANSFERS ownership of that copy to the caller, who must release it
+ * with fb_voice_frame_dispose() (or free()). Frames still queued when a
+ * turn is cleared/cancelled/failed are freed by the voice machine. */
 typedef struct {
     const int16_t *samples;
     size_t count;
     uint32_t seq;
 } fb_voice_frame_t;
+
+typedef struct {
+    fb_voice_event_t event;
+    uint32_t session_id;
+} fb_voice_pending_event_t;
+
+/* Optional locking hooks (single-owner serialisation). When set, every
+ * public entry point runs under lock_cb/unlock_cb and event callbacks
+ * are delivered AFTER the lock is released, so a callback may safely
+ * re-enter the API. Host builds pass pthread mutex adapters; ESP-IDF
+ * firmware passes a binary-semaphore adapter. Default (NULL): no-op,
+ * i.e. the documented single-owner/direct-call contract. The hooks must
+ * be installed before the voice object is shared between threads. */
+typedef void (*fb_voice_lock_fn)(void *ctx);
+typedef void (*fb_voice_unlock_fn)(void *ctx);
 
 typedef struct {
     fb_voice_state_t state;
@@ -95,7 +120,15 @@ typedef struct {
     uint64_t samples_captured; /* AUTHORITATIVE recorded-sample count */
     uint32_t frames_fed, frames_dropped, frames_popped;
     uint32_t next_frame_seq;
-    uint32_t next_session_id;  /* auto-id source when caller passes 0 */
+    uint32_t next_session_id;  /* auto-id source; 0 = exhausted (no wrap) */
+    uint32_t last_session_id;  /* most recently retired id (reuse guard) */
+    size_t queued_samples;     /* samples currently held in the queue */
+    uint32_t queue_peak_samples; /* high-water mark of queued_samples */
+    fb_voice_pending_event_t pending[FB_VOICE_PENDING_EVENTS];
+    size_t pending_count;
+    fb_voice_lock_fn lock_cb;
+    fb_voice_unlock_fn unlock_cb;
+    void *lock_ctx;
     float level;      /* latest level, 0..1 */
     float peak_level; /* peak since capture began, 0..1 */
     uint32_t interruptions; /* playback interruptions (barge-in) count */
@@ -110,6 +143,12 @@ typedef struct {
 void fb_voice_init(fb_voice_t *voice);
 void fb_voice_set_event_callback(fb_voice_t *voice, fb_voice_event_cb cb,
                                  void *ctx);
+/* Install lock hooks (see fb_voice_lock_fn). Call before sharing the
+ * object across threads; NULL hooks restore single-owner direct mode. */
+void fb_voice_set_lock_callbacks(fb_voice_t *voice, fb_voice_lock_fn lock_cb,
+                                 fb_voice_unlock_fn unlock_cb, void *ctx);
+/* Release a popped frame's owned samples and zero the frame. */
+void fb_voice_frame_dispose(fb_voice_frame_t *frame);
 
 /* Push-to-talk press. From SPEAKING this is a barge-in: playback is
  * interrupted (event + counter) and a new LISTENING turn starts.
@@ -132,7 +171,9 @@ fb_voice_result_t fb_voice_capture_stopped(fb_voice_t *voice, uint32_t session_i
  * dropped (counted) and FB_VOICE_ERR_QUEUE_FULL is returned. */
 fb_voice_result_t fb_voice_feed_pcm(fb_voice_t *voice, uint32_t session_id,
                                     const int16_t *samples, size_t count);
-/* Pop the oldest queued frame for upload. False when empty. */
+/* Pop the oldest queued frame for upload, transferring ownership of
+ * its samples to the caller (release with fb_voice_frame_dispose()).
+ * False when empty. */
 bool fb_voice_pop_frame(fb_voice_t *voice, fb_voice_frame_t *out);
 
 /* Turn lifecycle events from the client/backend/audio tasks. */
@@ -141,13 +182,18 @@ fb_voice_result_t fb_voice_response_started(fb_voice_t *voice, uint32_t session_
 fb_voice_result_t fb_voice_playback_started(fb_voice_t *voice, uint32_t session_id);
 fb_voice_result_t fb_voice_playback_completed(fb_voice_t *voice, uint32_t session_id);
 
-/* Interrupt current playback (SPEAKING -> IDLE). True if it interrupted. */
+/* Interrupt current playback (SPEAKING -> IDLE). True if it interrupted.
+ * Local-UI convenience operating on the current session; asynchronous
+ * tasks that own a session id must use the _for variant instead. */
 bool fb_voice_interrupt_playback(fb_voice_t *voice);
+bool fb_voice_interrupt_playback_for(fb_voice_t *voice, uint32_t session_id);
 /* Failure/timeout/connection loss for a session: -> ERROR (reset to reuse). */
 fb_voice_result_t fb_voice_fail(fb_voice_t *voice, uint32_t session_id,
                                 fb_voice_error_t error);
-/* Abort everything back to IDLE and clear capture state for the turn. */
+/* Abort everything back to IDLE and clear capture state for the turn.
+ * Session-scoped variant for async tasks: rejects stale ids. */
 void fb_voice_cancel(fb_voice_t *voice);
+fb_voice_result_t fb_voice_cancel_for(fb_voice_t *voice, uint32_t session_id);
 /* ERROR -> IDLE clearing the failed turn. No-op in other states. */
 void fb_voice_reset(fb_voice_t *voice);
 
@@ -156,6 +202,7 @@ void fb_voice_reset(fb_voice_t *voice);
  * duration (that is feed_pcm's job); dt_ms exists for decay shaping. */
 void fb_voice_update(fb_voice_t *voice, uint32_t dt_ms, float audio_level);
 
+uint32_t fb_voice_session_id(const fb_voice_t *voice); /* 0 = no turn */
 uint32_t fb_voice_captured_ms(const fb_voice_t *voice); /* from samples */
 size_t fb_voice_queued_frames(const fb_voice_t *voice);
 float fb_voice_level(const fb_voice_t *voice);

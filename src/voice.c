@@ -1,8 +1,18 @@
 /* Event-driven voice state machine — see include/flowbot/voice.h.
- * No timers, no OS calls: transitions happen only in the event APIs. */
+ * No timers, no OS calls: transitions happen only in the event APIs.
+ *
+ * Concurrency: when lock hooks are installed every public entry point
+ * serialises on them and queues its events, delivering them after the
+ * lock is released (callbacks may re-enter). Without hooks the caller
+ * owns serialisation (single-owner contract).
+ *
+ * PCM ownership: feed copies samples into voice-owned storage; pop
+ * transfers ownership to the caller (fb_voice_frame_dispose). Queued
+ * frames are freed internally when a turn is cleared/failed. */
 #include "flowbot/voice.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static float clamp01(float v) {
@@ -10,15 +20,61 @@ static float clamp01(float v) {
     return v > 1.0f ? 1.0f : v;
 }
 
-static void emit(fb_voice_t *v, fb_voice_event_t ev) {
-    if (v->on_event) v->on_event(v->event_ctx, ev, v->session_id);
+static void lock_voice(fb_voice_t *v) {
+    if (v && v->lock_cb) v->lock_cb(v->lock_ctx);
+}
+static void unlock_voice(fb_voice_t *v) {
+    if (v && v->unlock_cb) v->unlock_cb(v->lock_ctx);
 }
 
-static bool session_ok(const fb_voice_t *v, uint32_t session_id) {
-    return session_id == 0 || session_id == v->session_id;
+/* Queue an event for delivery after unlock. Bounded buffer; overflow
+ * drops the NEWEST event (state is already committed, so a dropped
+ * notification never corrupts the machine). */
+static void emitq(fb_voice_t *v, fb_voice_event_t ev, uint32_t sid) {
+    if (!v->on_event) return;
+    if (v->pending_count < FB_VOICE_PENDING_EVENTS) {
+        v->pending[v->pending_count].event = ev;
+        v->pending[v->pending_count].session_id = sid;
+        v->pending_count++;
+    }
+}
+
+static void flush_events(fb_voice_t *v) {
+    if (!v->on_event) { v->pending_count = 0; return; }
+    while (v->pending_count > 0) {
+        fb_voice_pending_event_t ev = v->pending[0];
+        memmove(&v->pending[0], &v->pending[1],
+                (v->pending_count - 1) * sizeof(v->pending[0]));
+        v->pending_count--;
+        v->on_event(v->event_ctx, ev.event, ev.session_id);
+    }
+}
+
+#define VOICE_LOCK(v) lock_voice(v)
+#define VOICE_UNLOCK_FLUSH(v) do { unlock_voice(v); flush_events(v); } while (0)
+
+/* Strict session check: session_id 0 is accepted ONLY by the PTT entry
+ * point that auto-assigns (dialogue with the local user). Every
+ * asynchronous task (capture, feed, network, playback) must present
+ * the exact nonzero id of the live turn. */
+static bool session_ok(const fb_voice_t *v, uint32_t sid) {
+    return sid != 0 && sid == v->session_id;
+}
+
+static void free_queued(fb_voice_t *v) {
+    for (size_t i = 0; i < v->q_count; i++) {
+        size_t idx = (v->q_head + i) % FB_VOICE_QUEUE_FRAMES;
+        free((void *)v->queue[idx].samples);
+        v->queue[idx].samples = NULL;
+        v->queue[idx].count = 0;
+    }
+    v->q_head = 0;
+    v->q_count = 0;
+    v->queued_samples = 0;
 }
 
 static void clear_turn(fb_voice_t *v) {
+    if (v->session_id != 0) v->last_session_id = v->session_id;
     v->session_id = 0;
     v->capturing = false;
     v->submitted = false;
@@ -26,8 +82,7 @@ static void clear_turn(fb_voice_t *v) {
     v->samples_captured = 0;
     v->level = 0.0f;
     v->peak_level = 0.0f;
-    v->q_head = 0;
-    v->q_count = 0;
+    free_queued(v);
     v->next_frame_seq = 0;
 }
 
@@ -42,225 +97,435 @@ void fb_voice_init(fb_voice_t *voice) {
 void fb_voice_set_event_callback(fb_voice_t *voice, fb_voice_event_cb cb,
                                  void *ctx) {
     if (!voice) return;
+    VOICE_LOCK(voice);
     voice->on_event = cb;
     voice->event_ctx = ctx;
+    if (!cb) voice->pending_count = 0;
+    VOICE_UNLOCK_FLUSH(voice);
+}
+
+void fb_voice_set_lock_callbacks(fb_voice_t *voice, fb_voice_lock_fn lock_cb,
+                                 fb_voice_unlock_fn unlock_cb, void *ctx) {
+    if (!voice) return;
+    /* Must be installed before the object is shared between threads
+     * (documented contract), so a plain assignment is safe here. */
+    voice->lock_cb = lock_cb;
+    voice->unlock_cb = unlock_cb;
+    voice->lock_ctx = ctx;
+}
+
+void fb_voice_frame_dispose(fb_voice_frame_t *frame) {
+    if (!frame) return;
+    free((void *)frame->samples);
+    memset(frame, 0, sizeof(*frame));
+}
+
+/* Issue the next auto session id. Never wraps to 0 and never reuses an
+ * id: at UINT32_MAX the space is exhausted and PTT is refused. */
+static fb_voice_result_t assign_auto_session(fb_voice_t *v, uint32_t *out) {
+    if (v->next_session_id == 0 || v->next_session_id == v->last_session_id)
+        return FB_VOICE_ERR_SESSION_EXHAUSTED;
+    *out = v->next_session_id;
+    v->next_session_id =
+        (v->next_session_id == UINT32_MAX) ? 0u : v->next_session_id + 1u;
+    return FB_VOICE_OK;
 }
 
 fb_voice_result_t fb_voice_ptt_begin(fb_voice_t *voice, uint32_t session_id) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state == FB_VOICE_ERROR) return FB_VOICE_ERR_WRONG_STATE;
-    if (voice->state == FB_VOICE_THINKING) return FB_VOICE_ERR_WRONG_STATE;
-    if (voice->state == FB_VOICE_LISTENING) {
-        return session_ok(voice, session_id) ? FB_VOICE_OK
-                                             : FB_VOICE_ERR_STALE_SESSION;
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc = FB_VOICE_OK;
+    if (voice->state == FB_VOICE_ERROR ||
+        voice->state == FB_VOICE_THINKING) {
+        rc = FB_VOICE_ERR_WRONG_STATE;
+    } else if (voice->state == FB_VOICE_LISTENING) {
+        /* Idempotent re-press of the live turn only. session_id 0 from
+         * the local UI means "the live session"; any other id that is
+         * not the live one (incl. the retired id) is stale. */
+        if (session_id != 0 && session_id != voice->session_id)
+            rc = FB_VOICE_ERR_STALE_SESSION;
+    } else {
+        uint32_t sid = session_id;
+        if (sid == 0) {
+            rc = assign_auto_session(voice, &sid);
+        } else {
+            if (sid == voice->last_session_id || sid == voice->session_id) {
+                rc = FB_VOICE_ERR_STALE_SESSION; /* reuse forbidden */
+            } else if (voice->next_session_id != 0 &&
+                       sid >= voice->next_session_id) {
+                /* Keep auto ids ahead of caller-chosen ids. */
+                voice->next_session_id =
+                    (sid == UINT32_MAX) ? 0u : sid + 1u;
+            }
+        }
+        if (rc == FB_VOICE_OK) {
+            if (voice->state == FB_VOICE_SPEAKING) { /* barge-in */
+                voice->interruptions++;
+                voice->last_was_interrupted = true;
+                emitq(voice, FB_VOICE_EVENT_PLAYBACK_INTERRUPTED,
+                      voice->session_id);
+                clear_turn(voice);
+            }
+            voice->state = FB_VOICE_LISTENING;
+            voice->session_id = sid;
+            voice->last_error = FB_VOICE_ERR_NONE;
+            if (voice->interruptions == 0)
+                voice->last_was_interrupted = false;
+            emitq(voice, FB_VOICE_EVENT_PTT_PRESSED, sid);
+        }
     }
-    if (voice->state == FB_VOICE_SPEAKING) { /* barge-in */
-        voice->interruptions++;
-        voice->last_was_interrupted = true;
-        emit(voice, FB_VOICE_EVENT_PLAYBACK_INTERRUPTED);
-        clear_turn(voice);
-    }
-    voice->state = FB_VOICE_LISTENING;
-    voice->session_id = session_id ? session_id : voice->next_session_id++;
-    if (voice->next_session_id == 0) voice->next_session_id = 1; /* wrap */
-    if (session_id && session_id >= voice->next_session_id)
-        voice->next_session_id = session_id + 1;
-    voice->last_error = FB_VOICE_ERR_NONE;
-    voice->last_was_interrupted = voice->interruptions > 0 &&
-        voice->last_was_interrupted;
-    emit(voice, FB_VOICE_EVENT_PTT_PRESSED);
-    return FB_VOICE_OK;
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 fb_voice_result_t fb_voice_ptt_end(fb_voice_t *voice, uint32_t session_id) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state != FB_VOICE_LISTENING) return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, session_id)) return FB_VOICE_ERR_STALE_SESSION;
-    if (voice->capturing) {
-        voice->capturing = false;
-        emit(voice, FB_VOICE_EVENT_CAPTURE_STOPPED);
-    }
-    emit(voice, FB_VOICE_EVENT_PTT_RELEASED);
-    voice->level = 0.0f;
-    if (voice->samples_captured > 0) {
-        voice->state = FB_VOICE_THINKING;
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state != FB_VOICE_LISTENING) {
+        rc = FB_VOICE_ERR_WRONG_STATE;
+    } else if (!session_ok(voice, session_id)) {
+        rc = FB_VOICE_ERR_STALE_SESSION;
     } else {
-        clear_turn(voice);
-        voice->state = FB_VOICE_IDLE;
+        rc = FB_VOICE_OK;
+        if (voice->capturing) {
+            voice->capturing = false;
+            emitq(voice, FB_VOICE_EVENT_CAPTURE_STOPPED,
+                  voice->session_id);
+        }
+        emitq(voice, FB_VOICE_EVENT_PTT_RELEASED, voice->session_id);
+        voice->level = 0.0f;
+        if (voice->samples_captured > 0)
+            voice->state = FB_VOICE_THINKING;
+        else {
+            clear_turn(voice);
+            voice->state = FB_VOICE_IDLE;
+        }
     }
-    return FB_VOICE_OK;
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 fb_voice_result_t fb_voice_capture_started(fb_voice_t *voice, uint32_t sid) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state != FB_VOICE_LISTENING) return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, sid)) return FB_VOICE_ERR_STALE_SESSION;
-    if (!voice->capturing) {
-        voice->capturing = true;
-        emit(voice, FB_VOICE_EVENT_CAPTURE_STARTED);
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state != FB_VOICE_LISTENING) rc = FB_VOICE_ERR_WRONG_STATE;
+    else if (!session_ok(voice, sid)) rc = FB_VOICE_ERR_STALE_SESSION;
+    else {
+        rc = FB_VOICE_OK;
+        if (!voice->capturing) {
+            voice->capturing = true;
+            emitq(voice, FB_VOICE_EVENT_CAPTURE_STARTED, sid);
+        }
     }
-    return FB_VOICE_OK;
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 fb_voice_result_t fb_voice_capture_stopped(fb_voice_t *voice, uint32_t sid) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state != FB_VOICE_LISTENING) return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, sid)) return FB_VOICE_ERR_STALE_SESSION;
-    if (voice->capturing) {
-        voice->capturing = false;
-        emit(voice, FB_VOICE_EVENT_CAPTURE_STOPPED);
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state != FB_VOICE_LISTENING) rc = FB_VOICE_ERR_WRONG_STATE;
+    else if (!session_ok(voice, sid)) rc = FB_VOICE_ERR_STALE_SESSION;
+    else {
+        rc = FB_VOICE_OK;
+        if (voice->capturing) {
+            voice->capturing = false;
+            emitq(voice, FB_VOICE_EVENT_CAPTURE_STOPPED, sid);
+        }
     }
-    return FB_VOICE_OK;
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 fb_voice_result_t fb_voice_feed_pcm(fb_voice_t *voice, uint32_t session_id,
                                     const int16_t *samples, size_t count) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state != FB_VOICE_LISTENING) return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, session_id)) return FB_VOICE_ERR_STALE_SESSION;
-    if (!voice->capturing) return FB_VOICE_ERR_NOT_CAPTURING;
-    if (count == 0) return FB_VOICE_OK;
-    if (!samples) return FB_VOICE_ERR_INVALID;
-    if (voice->q_count >= FB_VOICE_QUEUE_FRAMES) {
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state != FB_VOICE_LISTENING) {
+        rc = FB_VOICE_ERR_WRONG_STATE;
+    } else if (!session_ok(voice, session_id)) {
+        rc = FB_VOICE_ERR_STALE_SESSION;
+    } else if (!voice->capturing) {
+        rc = FB_VOICE_ERR_NOT_CAPTURING;
+    } else if (count == 0) {
+        rc = FB_VOICE_OK; /* zero-length feed: harmless no-op */
+    } else if (!samples) {
+        rc = FB_VOICE_ERR_INVALID;
+    } else if (count > FB_VOICE_MAX_FRAME_SAMPLES) {
         voice->frames_dropped++;
-        return FB_VOICE_ERR_QUEUE_FULL;
+        rc = FB_VOICE_ERR_TOO_LARGE;
+    } else if (voice->q_count >= FB_VOICE_QUEUE_FRAMES ||
+               count > FB_VOICE_QUEUE_MAX_SAMPLES - voice->queued_samples) {
+        voice->frames_dropped++;
+        rc = FB_VOICE_ERR_QUEUE_FULL; /* backpressure: drop + count */
+    } else {
+        /* Copy: caller's scratch buffer may be reused immediately. */
+        int16_t *copy = (int16_t *)malloc(count * sizeof(*copy));
+        if (!copy) {
+            rc = FB_VOICE_ERR_NOMEM;
+        } else {
+            memcpy(copy, samples, count * sizeof(*copy));
+            float peak = 0.0f;
+            for (size_t i = 0; i < count; i++) {
+                float a = fabsf((float)copy[i]) / 32768.0f;
+                if (a > peak) peak = a;
+            }
+            size_t tail =
+                (voice->q_head + voice->q_count) % FB_VOICE_QUEUE_FRAMES;
+            voice->queue[tail] = (fb_voice_frame_t){
+                .samples = copy, .count = count,
+                .seq = voice->next_frame_seq++};
+            voice->q_count++;
+            voice->queued_samples += count;
+            if (voice->queued_samples > (size_t)voice->queue_peak_samples)
+                voice->queue_peak_samples =
+                    (uint32_t)voice->queued_samples;
+            voice->frames_fed++;
+            voice->samples_captured += count;
+            voice->level =
+                peak > voice->level * 0.85f ? peak : voice->level * 0.85f;
+            if (peak > voice->peak_level) voice->peak_level = peak;
+            emitq(voice, FB_VOICE_EVENT_FRAME_QUEUED, session_id);
+            rc = FB_VOICE_OK;
+        }
     }
-    float peak = 0.0f;
-    for (size_t i = 0; i < count; i++) {
-        float a = fabsf((float)samples[i]) / 32768.0f;
-        if (a > peak) peak = a;
-    }
-    size_t tail = (voice->q_head + voice->q_count) % FB_VOICE_QUEUE_FRAMES;
-    voice->queue[tail] = (fb_voice_frame_t){
-        .samples = samples, .count = count, .seq = voice->next_frame_seq++};
-    voice->q_count++;
-    voice->frames_fed++;
-    voice->samples_captured += count; /* authoritative duration source */
-    voice->level = peak > voice->level * 0.85f ? peak : voice->level * 0.85f;
-    if (peak > voice->peak_level) voice->peak_level = peak;
-    emit(voice, FB_VOICE_EVENT_FRAME_QUEUED);
-    return FB_VOICE_OK;
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 bool fb_voice_pop_frame(fb_voice_t *voice, fb_voice_frame_t *out) {
-    if (!voice || !out || voice->q_count == 0) return false;
-    *out = voice->queue[voice->q_head];
-    voice->q_head = (voice->q_head + 1) % FB_VOICE_QUEUE_FRAMES;
-    voice->q_count--;
-    voice->frames_popped++;
-    return true;
+    if (!voice || !out) return false;
+    VOICE_LOCK(voice);
+    bool ok = false;
+    if (voice->q_count > 0) {
+        *out = voice->queue[voice->q_head];
+        voice->queue[voice->q_head].samples = NULL;
+        voice->queue[voice->q_head].count = 0;
+        voice->q_head = (voice->q_head + 1) % FB_VOICE_QUEUE_FRAMES;
+        voice->q_count--;
+        voice->queued_samples -= out->count;
+        voice->frames_popped++;
+        ok = true;
+    }
+    VOICE_UNLOCK_FLUSH(voice);
+    return ok;
 }
 
 fb_voice_result_t fb_voice_request_submitted(fb_voice_t *voice, uint32_t sid) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state != FB_VOICE_THINKING) return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, sid)) return FB_VOICE_ERR_STALE_SESSION;
-    if (!voice->submitted) {
-        voice->submitted = true;
-        emit(voice, FB_VOICE_EVENT_REQUEST_SUBMITTED);
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state != FB_VOICE_THINKING) rc = FB_VOICE_ERR_WRONG_STATE;
+    else if (!session_ok(voice, sid)) rc = FB_VOICE_ERR_STALE_SESSION;
+    else {
+        rc = FB_VOICE_OK;
+        if (!voice->submitted) {
+            voice->submitted = true;
+            emitq(voice, FB_VOICE_EVENT_REQUEST_SUBMITTED, sid);
+        }
     }
-    return FB_VOICE_OK;
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 fb_voice_result_t fb_voice_response_started(fb_voice_t *voice, uint32_t sid) {
     if (!voice) return FB_VOICE_ERR_INVALID;
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
     if (voice->state != FB_VOICE_THINKING || !voice->submitted)
-        return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, sid)) return FB_VOICE_ERR_STALE_SESSION;
-    voice->state = FB_VOICE_SPEAKING;
-    voice->level = 0.0f;
-    voice->last_was_interrupted = false;
-    emit(voice, FB_VOICE_EVENT_RESPONSE_STARTED);
-    return FB_VOICE_OK;
+        rc = FB_VOICE_ERR_WRONG_STATE;
+    else if (!session_ok(voice, sid)) rc = FB_VOICE_ERR_STALE_SESSION;
+    else {
+        rc = FB_VOICE_OK;
+        voice->state = FB_VOICE_SPEAKING;
+        voice->level = 0.0f;
+        voice->last_was_interrupted = false;
+        emitq(voice, FB_VOICE_EVENT_RESPONSE_STARTED, sid);
+    }
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 fb_voice_result_t fb_voice_playback_started(fb_voice_t *voice, uint32_t sid) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state != FB_VOICE_SPEAKING) return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, sid)) return FB_VOICE_ERR_STALE_SESSION;
-    if (!voice->playing) {
-        voice->playing = true;
-        emit(voice, FB_VOICE_EVENT_PLAYBACK_STARTED);
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state != FB_VOICE_SPEAKING) rc = FB_VOICE_ERR_WRONG_STATE;
+    else if (!session_ok(voice, sid)) rc = FB_VOICE_ERR_STALE_SESSION;
+    else {
+        rc = FB_VOICE_OK;
+        if (!voice->playing) {
+            voice->playing = true;
+            emitq(voice, FB_VOICE_EVENT_PLAYBACK_STARTED, sid);
+        }
     }
-    return FB_VOICE_OK;
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 fb_voice_result_t fb_voice_playback_completed(fb_voice_t *voice, uint32_t sid) {
     if (!voice) return FB_VOICE_ERR_INVALID;
-    if (voice->state != FB_VOICE_SPEAKING) return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, sid)) return FB_VOICE_ERR_STALE_SESSION;
-    emit(voice, FB_VOICE_EVENT_PLAYBACK_COMPLETED);
-    clear_turn(voice);
-    voice->state = FB_VOICE_IDLE;
-    return FB_VOICE_OK;
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state != FB_VOICE_SPEAKING) {
+        rc = FB_VOICE_ERR_WRONG_STATE;
+    } else if (!session_ok(voice, sid)) {
+        rc = FB_VOICE_ERR_STALE_SESSION;
+    } else {
+        rc = FB_VOICE_OK;
+        emitq(voice, FB_VOICE_EVENT_PLAYBACK_COMPLETED, sid);
+        clear_turn(voice);
+        voice->state = FB_VOICE_IDLE;
+    }
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
-bool fb_voice_interrupt_playback(fb_voice_t *voice) {
-    if (!voice || voice->state != FB_VOICE_SPEAKING) return false;
+static bool interrupt_locked(fb_voice_t *voice) {
     voice->interruptions++;
     voice->last_was_interrupted = true;
     voice->playing = false;
-    emit(voice, FB_VOICE_EVENT_PLAYBACK_INTERRUPTED);
+    emitq(voice, FB_VOICE_EVENT_PLAYBACK_INTERRUPTED, voice->session_id);
     clear_turn(voice);
     voice->state = FB_VOICE_IDLE;
     return true;
+}
+
+bool fb_voice_interrupt_playback(fb_voice_t *voice) {
+    if (!voice) return false;
+    VOICE_LOCK(voice);
+    bool ok = voice->state == FB_VOICE_SPEAKING &&
+              interrupt_locked(voice);
+    VOICE_UNLOCK_FLUSH(voice);
+    return ok;
+}
+
+bool fb_voice_interrupt_playback_for(fb_voice_t *voice, uint32_t sid) {
+    if (!voice) return false;
+    VOICE_LOCK(voice);
+    bool ok = voice->state == FB_VOICE_SPEAKING &&
+              session_ok(voice, sid) && interrupt_locked(voice);
+    VOICE_UNLOCK_FLUSH(voice);
+    return ok;
 }
 
 fb_voice_result_t fb_voice_fail(fb_voice_t *voice, uint32_t sid,
                                 fb_voice_error_t error) {
     if (!voice) return FB_VOICE_ERR_INVALID;
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
     if (voice->state == FB_VOICE_IDLE || voice->state == FB_VOICE_ERROR)
-        return FB_VOICE_ERR_WRONG_STATE;
-    if (!session_ok(voice, sid)) return FB_VOICE_ERR_STALE_SESSION;
-    voice->last_error = error;
-    voice->state = FB_VOICE_ERROR;
-    voice->capturing = false;
-    voice->playing = false;
-    voice->level = 0.0f;
-    emit(voice, FB_VOICE_EVENT_FAILED);
-    return FB_VOICE_OK;
+        rc = FB_VOICE_ERR_WRONG_STATE;
+    else if (!session_ok(voice, sid)) rc = FB_VOICE_ERR_STALE_SESSION;
+    else {
+        rc = FB_VOICE_OK;
+        voice->last_error = error;
+        voice->state = FB_VOICE_ERROR;
+        voice->capturing = false;
+        voice->playing = false;
+        voice->level = 0.0f;
+        free_queued(voice); /* ownership never leaks on failure */
+        emitq(voice, FB_VOICE_EVENT_FAILED, sid);
+    }
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
+}
+
+fb_voice_result_t fb_voice_cancel_for(fb_voice_t *voice, uint32_t sid) {
+    if (!voice) return FB_VOICE_ERR_INVALID;
+    VOICE_LOCK(voice);
+    fb_voice_result_t rc;
+    if (voice->state == FB_VOICE_IDLE) {
+        rc = FB_VOICE_OK; /* already idle: idempotent */
+    } else if (!session_ok(voice, sid)) {
+        rc = FB_VOICE_ERR_STALE_SESSION;
+    } else {
+        rc = FB_VOICE_OK;
+        uint32_t old = voice->session_id;
+        clear_turn(voice);
+        voice->state = FB_VOICE_IDLE;
+        voice->last_error = FB_VOICE_ERR_CANCELLED;
+        emitq(voice, FB_VOICE_EVENT_CANCELLED, old);
+    }
+    VOICE_UNLOCK_FLUSH(voice);
+    return rc;
 }
 
 void fb_voice_cancel(fb_voice_t *voice) {
     if (!voice) return;
-    uint32_t sid = voice->session_id;
-    bool active = voice->state != FB_VOICE_IDLE;
-    clear_turn(voice);
-    voice->state = FB_VOICE_IDLE;
-    voice->last_error = FB_VOICE_ERR_CANCELLED;
-    if (active && voice->on_event) {
-        /* clear_turn zeroed session_id; re-emit with the old id */
-        voice->on_event(voice->event_ctx, FB_VOICE_EVENT_CANCELLED, sid);
+    VOICE_LOCK(voice);
+    if (voice->state != FB_VOICE_IDLE) {
+        uint32_t old = voice->session_id;
+        clear_turn(voice);
+        voice->state = FB_VOICE_IDLE;
+        voice->last_error = FB_VOICE_ERR_CANCELLED;
+        emitq(voice, FB_VOICE_EVENT_CANCELLED, old);
     }
+    VOICE_UNLOCK_FLUSH(voice);
 }
 
 void fb_voice_reset(fb_voice_t *voice) {
-    if (!voice || voice->state != FB_VOICE_ERROR) return;
-    clear_turn(voice);
-    voice->state = FB_VOICE_IDLE;
-    voice->last_error = FB_VOICE_ERR_NONE;
+    if (!voice) return;
+    VOICE_LOCK(voice);
+    if (voice->state == FB_VOICE_ERROR) {
+        clear_turn(voice);
+        voice->state = FB_VOICE_IDLE;
+        voice->last_error = FB_VOICE_ERR_NONE;
+    }
+    VOICE_UNLOCK_FLUSH(voice);
 }
 
 void fb_voice_update(fb_voice_t *voice, uint32_t dt_ms, float audio_level) {
     (void)dt_ms; /* levels only; no transitions, no capture accounting */
     if (!voice) return;
-    if (voice->state == FB_VOICE_LISTENING || voice->state == FB_VOICE_SPEAKING)
+    VOICE_LOCK(voice);
+    if (voice->state == FB_VOICE_LISTENING ||
+        voice->state == FB_VOICE_SPEAKING)
         voice->level = clamp01(audio_level);
     else
         voice->level = 0.0f;
+    VOICE_UNLOCK_FLUSH(voice);
+}
+
+uint32_t fb_voice_session_id(const fb_voice_t *voice) {
+    if (!voice) return 0;
+    fb_voice_t *v = (fb_voice_t *)voice; /* lock hooks need non-const */
+    VOICE_LOCK(v);
+    uint32_t sid = v->session_id;
+    VOICE_UNLOCK_FLUSH(v);
+    return sid;
 }
 
 uint32_t fb_voice_captured_ms(const fb_voice_t *voice) {
     if (!voice) return 0;
-    return (uint32_t)(voice->samples_captured * 1000ULL / FB_VOICE_SAMPLE_RATE_HZ);
+    fb_voice_t *v = (fb_voice_t *)voice;
+    VOICE_LOCK(v);
+    uint32_t ms =
+        (uint32_t)(v->samples_captured * 1000ULL / FB_VOICE_SAMPLE_RATE_HZ);
+    VOICE_UNLOCK_FLUSH(v);
+    return ms;
 }
 
 size_t fb_voice_queued_frames(const fb_voice_t *voice) {
-    return voice ? voice->q_count : 0;
+    if (!voice) return 0;
+    fb_voice_t *v = (fb_voice_t *)voice;
+    VOICE_LOCK(v);
+    size_t n = v->q_count;
+    VOICE_UNLOCK_FLUSH(v);
+    return n;
 }
 
 float fb_voice_level(const fb_voice_t *voice) {
-    return voice ? voice->level : 0.0f;
+    if (!voice) return 0.0f;
+    fb_voice_t *v = (fb_voice_t *)voice;
+    VOICE_LOCK(v);
+    float lvl = v->level;
+    VOICE_UNLOCK_FLUSH(v);
+    return lvl;
 }
 
 const char *fb_voice_state_name(fb_voice_state_t state) {

@@ -16,8 +16,14 @@ through its canonical stills and checks the pixels, not just exit codes:
     PPMs (the headless mic level and settle steps are fixed);
   * CLI guards: bad --renderer / negative --frames exit 2 with a message;
     `--perf` prints a dirty-pixel line for the shared renderer;
-  * interactive smoke (when SDL_VIDEODRIVER=dummy works): `--frames 5`
-    exits 0 after rendering frames through the real SDL texture path.
+  * background agreement: pixels OUTSIDE the legacy foreground (the
+    reference glyph mask) must also agree (background MAE gate), so
+    stray/wrong pixels anywhere in the frame fail -- a foreground-only
+    metric cannot catch them;
+  * interactive smoke via SDL dummy driver: `--frames 5` must exit 0
+    with a success line; rendering errors (SDL_UpdateTexture /
+    SDL_RenderCopy) fail the run. Skipped ONLY when the dummy driver
+    demonstrably cannot init (the binary says so on stderr).
 
 Usage: test_screenshots.py [path-to-flowbot_sim]
 Defaults to ./build/flowbot_sim, then ./build-verify/flowbot_sim.
@@ -97,6 +103,27 @@ def frac_close(raw, w, h, rgb, tol=48):
         if dr * dr + dg * dg + db * db <= tol2:
             hit += 1
     return hit / (w * h)
+
+
+def bg_mae(a, b, npix):
+    """MAE over pixels where the legacy reference is background
+    (dark: channel-mean <= 40, the same mask fg_mae's complement uses).
+    Catches unexpected foreground-coloured pixels appearing anywhere
+    outside the reference glyphs, which fg_mae alone cannot see."""
+    se = 0.0
+    n = 0
+    worst = 0
+    for i in range(0, npix * 3, 3):
+        if (b[i] + b[i + 1] + b[i + 2]) // 3 <= 40:
+            for c in range(3):
+                d = abs(a[i + c] - b[i + c])
+                if d > worst:
+                    worst = d
+                se += d * d
+                n += 1
+    if n == 0:
+        return 0.0, 0
+    return math.sqrt(se / n), worst
 
 
 def fg_mae(a, b, npix):
@@ -187,6 +214,12 @@ def main():
             mae = fg_mae(shared[name], raw, 320 * 240)
             check(mae <= 8.0,
                   f"parity {name}: shared-vs-legacy fg-MAE {mae:.2f} <= 8")
+            bmae, bworst = bg_mae(shared[name], raw, 320 * 240)
+            check(bmae <= 8.0,
+                  f"parity {name}: background MAE {bmae:.2f} <= 8 "
+                  f"(no unexpected pixels outside reference foreground)")
+            check(bworst <= 48,
+                  f"parity {name}: worst background pixel delta {bworst} <= 48")
 
         # --- portrait 240x320 ---
         check_still_set(sim, os.path.join(td, "portrait"), ["--portrait"],
@@ -224,17 +257,26 @@ def main():
         r = run_sim(sim, ["--nope"])
         check(r.returncode == 2, "guard: unknown arg exits 2")
 
-        # --- interactive smoke via dummy video driver (best effort) ---
+        # --- interactive smoke via dummy video driver (strict) ---
+        # Genuine rendering errors MUST fail: a nonzero exit from the
+        # simulator, or an SDL error on stderr, is a failure. The only
+        # skip is a demonstrably unavailable dummy driver (init failure
+        # reported by SDL itself), logged explicitly.
         r = run_sim(sim, ["--frames", "5"], {"SDL_VIDEODRIVER": "dummy"},
                     timeout=30)
-        if r.returncode == 0 and "smoke:" in r.stdout:
+        sdl_err = ("SDL_" in r.stderr and "failed" in r.stderr)
+        if r.returncode == 0 and "smoke:" in r.stdout and not sdl_err:
             check(True, "interactive smoke: 5 frames via SDL dummy driver")
+        elif sdl_err and ("Init failed" in r.stderr or
+                          "Video initialization" in r.stderr or
+                          "No available video device" in r.stderr):
+            print(f"  note: interactive smoke SKIPPED: dummy video "
+                  f"driver demonstrably unavailable ({r.stderr.strip()[:160]})")
         else:
-            # No display/dummy support in this environment: the headless
-            # stills above already cover the presenter; don't fail CI for
-            # a missing video driver, but record what happened.
-            print(f"  note: interactive smoke skipped "
-                  f"(rc={r.returncode}, dummy driver unavailable?)")
+            check(False,
+                  f"interactive smoke FAILED rc={r.returncode} "
+                  f"stderr={r.stderr.strip()[:200]!r} "
+                  f"stdout={r.stdout.strip()[:120]!r}")
 
     print(f"screenshots: {checks} checks, {failures} failures")
     return 1 if failures else 0

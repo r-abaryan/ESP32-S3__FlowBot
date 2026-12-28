@@ -220,7 +220,7 @@ bool fb_sdl_presenter_init(fb_sdl_presenter_t *p, const char *title,
                                      SDL_RENDERER_ACCELERATED);
     if (p->renderer) {
         p->texture = SDL_CreateTexture(p->renderer,
-                                       SDL_PIXELFORMAT_RGBA8888,
+                                       SDL_PIXELFORMAT_RGBA32,
                                        SDL_TEXTUREACCESS_STREAMING, win_w,
                                        win_h);
     }
@@ -229,12 +229,18 @@ bool fb_sdl_presenter_init(fb_sdl_presenter_t *p, const char *title,
         p->renderer = SDL_CreateRenderer(p->window, -1,
                                          SDL_RENDERER_SOFTWARE);
         p->texture = p->renderer
-            ? SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_RGBA8888,
+            ? SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_RGBA32,
                                 SDL_TEXTUREACCESS_STREAMING, win_w, win_h)
             : NULL;
     }
     if (!p->renderer || !p->texture) {
         fprintf(stderr, "SDL renderer/texture failed: %s\n", SDL_GetError());
+        fb_sdl_presenter_free(p);
+        return false;
+    }
+    p->rgba = (uint8_t *)malloc((size_t)win_w * (size_t)win_h * 4u);
+    if (!p->rgba) {
+        fprintf(stderr, "SDL presenter staging buffer alloc failed\n");
         fb_sdl_presenter_free(p);
         return false;
     }
@@ -249,6 +255,8 @@ bool fb_sdl_presenter_init(fb_sdl_presenter_t *p, const char *title,
 void fb_sdl_presenter_free(fb_sdl_presenter_t *p) {
     if (!p) return;
     fb_sim_face_renderer_free(&p->face);
+    free(p->rgba);
+    p->rgba = NULL;
     if (p->texture) SDL_DestroyTexture(p->texture);
     if (p->renderer) SDL_DestroyRenderer(p->renderer);
     if (p->window) SDL_DestroyWindow(p->window);
@@ -271,32 +279,33 @@ bool fb_sdl_presenter_show(fb_sdl_presenter_t *p, fb_framebuffer_t *screen,
     face_fb.pixels = screen->pixels; /* top face_h rows are contiguous */
     fb_sim_face_render(&p->face, &face_fb, face);
 
-    /* Expand the full composed RGB888 screen to RGBA for the texture. */
-    /* (Caller draws controls onto `screen` between renders; the texture
-     * upload always reflects the buffer as presented here.) */
-    uint8_t *rgba = (uint8_t *)malloc(
-        (size_t)p->win_w * (size_t)p->win_h * 4u);
-    if (!rgba) return false;
+    /* Expand the full composed RGB888 screen into the persistent
+     * RGBA32 staging buffer (allocated once at init; no per-frame
+     * malloc/free) and upload it. */
+    if (!p->rgba) { p->failed++; return false; }
+    uint8_t *rgba = p->rgba;
     for (int i = 0, n = p->win_w * p->win_h; i < n; i++) {
         rgba[(size_t)i * 4] = screen->pixels[(size_t)i * 3];
         rgba[(size_t)i * 4 + 1] = screen->pixels[(size_t)i * 3 + 1];
         rgba[(size_t)i * 4 + 2] = screen->pixels[(size_t)i * 3 + 2];
         rgba[(size_t)i * 4 + 3] = 255;
     }
-    int rc = SDL_UpdateTexture(p->texture, NULL, rgba, p->win_w * 4);
-    free(rgba);
-    if (rc != 0) return false;
-    /* RenderCopy can fail under headless/dummy video drivers ("texture
-     * invalid") even though the upload succeeded; the pixels are in the
-     * texture, which is what screenshot/headless tests verify. On a real
-     * display the copy+present below succeeds normally. */
-    if (SDL_RenderCopy(p->renderer, NULL, NULL, NULL) != 0) {
-        SDL_ClearError();
-        p->frames++;
-        return true;
+    if (SDL_UpdateTexture(p->texture, NULL, rgba, p->win_w * 4) != 0) {
+        fprintf(stderr, "SDL_UpdateTexture failed: %s\n", SDL_GetError());
+        p->failed++;
+        return false;
+    }
+    /* A failed copy is a failed frame: never suppress it, never count
+     * it as presented. (Dummy/headless drivers that cannot render
+     * report here, which is exactly what smoke tests must catch.) */
+    if (SDL_RenderCopy(p->renderer, p->texture, NULL, NULL) != 0) {
+        fprintf(stderr, "SDL_RenderCopy failed: %s\n", SDL_GetError());
+        p->failed++;
+        return false;
     }
     SDL_RenderPresent(p->renderer);
     p->frames++;
+    p->presented++;
     return true;
 }
 

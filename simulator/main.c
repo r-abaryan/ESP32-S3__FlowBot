@@ -296,7 +296,7 @@ static void sim_ptt_end(fb_face_t *face, sim_control_t *ctl) {
     if (fb_voice_ptt_end(&ctl->voice, ctl->session) == FB_VOICE_OK &&
         ctl->voice.state == FB_VOICE_THINKING) {
         fb_voice_frame_t drop;
-        while (fb_voice_pop_frame(&ctl->voice, &drop)) { (void)drop; }
+        while (fb_voice_pop_frame(&ctl->voice, &drop)) fb_voice_frame_dispose(&drop);
         fb_voice_request_submitted(&ctl->voice, ctl->session);
         ctl->seq = SEQ_THINKING;
         ctl->seq_elapsed_ms = 0;
@@ -351,7 +351,7 @@ static void sim_update_control(fb_face_t *face, sim_control_t *ctl, uint32_t dt_
             fb_voice_feed_pcm(&ctl->voice, ctl->session,
                               ctl->pcm_scratch, FB_VOICE_FRAME_SAMPLES);
             fb_voice_frame_t uploaded;
-            while (fb_voice_pop_frame(&ctl->voice, &uploaded)) { (void)uploaded; }
+            while (fb_voice_pop_frame(&ctl->voice, &uploaded)) fb_voice_frame_dispose(&uploaded);
         }
         fb_voice_update(&ctl->voice, dt_ms, simulated_mic_level(face->time_ms));
         return;
@@ -592,9 +592,11 @@ static int run_interactive(int logical_w, int logical_h, int scale,
     SDL_Renderer *renderer = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
     if (!renderer) renderer = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!renderer) { fprintf(stderr, "renderer: %s\n", SDL_GetError()); return 2; }
-    SDL_Texture *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+    SDL_Texture *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
                                          SDL_TEXTUREACCESS_STREAMING, SIM_W, SIM_H);
-    if (!tex) { fprintf(stderr, "texture: %s\n", SDL_GetError()); return 2; }
+    if (!tex) { fprintf(stderr, "texture: %s\n", SDL_GetError());
+                SDL_DestroyRenderer(renderer); SDL_DestroyWindow(win);
+                SDL_Quit(); return 2; }
 
     fb_framebuffer_t face_fb, screen_fb;
     if (!fb_framebuffer_init(&face_fb, SIM_W, FACE_H) ||
@@ -625,6 +627,7 @@ static int run_interactive(int logical_w, int logical_h, int scale,
     if (!rgba) return 2;
 
     bool running = true;
+    bool smoke_failed = false;
     uint32_t last = SDL_GetTicks();
     fb_state_t title_state = FB_STATE_IDLE;
     long frames = 0;
@@ -705,8 +708,20 @@ static int run_interactive(int logical_w, int logical_h, int scale,
             rgba[i * 4 + 2] = screen_fb.pixels[i * 3 + 2];
             rgba[i * 4 + 3] = 255;
         }
-        SDL_UpdateTexture(tex, NULL, rgba, SIM_W * 4);
-        SDL_RenderCopy(renderer, NULL, NULL, NULL);
+        if (SDL_UpdateTexture(tex, NULL, rgba, SIM_W * 4) != 0) {
+            fprintf(stderr, "SDL_UpdateTexture failed: %s\n", SDL_GetError());
+            free(rgba);
+            running = false;
+            smoke_failed = true;
+            break;
+        }
+        if (SDL_RenderCopy(renderer, tex, NULL, NULL) != 0) {
+            fprintf(stderr, "SDL_RenderCopy failed: %s\n", SDL_GetError());
+            free(rgba);
+            running = false;
+            smoke_failed = true;
+            break;
+        }
         SDL_RenderPresent(renderer);
 
         if (face.state != title_state) {
@@ -732,7 +747,7 @@ static int run_interactive(int logical_w, int logical_h, int scale,
         SDL_Delay(2);
     }
 
-    free(rgba);
+    if (!smoke_failed) free(rgba);
     sim_face_renderer_free(&face_r);
     fb_framebuffer_free(&face_fb);
     fb_framebuffer_free(&screen_fb);
@@ -740,7 +755,7 @@ static int run_interactive(int logical_w, int logical_h, int scale,
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(win);
     SDL_Quit();
-    return 0;
+    return smoke_failed ? 3 : 0;
 }
 
 int main(int argc, char **argv) {
