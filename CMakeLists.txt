@@ -17,7 +17,7 @@ endif()
 
 # Shared, hardware-independent animation/rendering core.
 # The ESP32-S3 firmware compiles src/face.c unchanged (see firmware/).
-add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c)
+add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/provisioning.c)
 target_include_directories(flowbot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_library(MATH_LIBRARY m)
 if(MATH_LIBRARY)
@@ -35,7 +35,7 @@ if(FLOWBOT_BUILD_SIMULATOR)
         find_package(SDL2 REQUIRED)
     endif()
 
-    add_executable(flowbot_sim simulator/main.c simulator/sdl_adapter.c)
+    add_executable(flowbot_sim simulator/main.c simulator/sdl_adapter.c simulator/host_transport.c)
     target_compile_definitions(flowbot_sim PRIVATE FB_SIM_HAVE_SDL=1)
     set(FLOWBOT_HAVE_SDL ON CACHE INTERNAL "SDL2 available for simulator/adapter tests")
     target_link_libraries(flowbot_sim PRIVATE flowbot_core)
@@ -100,6 +100,12 @@ if(FLOWBOT_BUILD_TESTS)
     endif()
     add_test(NAME sdl_adapter COMMAND flowbot_sdl_adapter_tests)
     set_tests_properties(sdl_adapter PROPERTIES TIMEOUT 120)
+    add_executable(flowbot_device_client_tests tests/test_device_client.c tests/host_transport.c)
+    target_include_directories(flowbot_device_client_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(flowbot_device_client_tests PRIVATE flowbot_core)
+    add_executable(flowbot_prov_tests tests/test_provisioning.c)
+    target_link_libraries(flowbot_prov_tests PRIVATE flowbot_core)
+    add_test(NAME provisioning COMMAND flowbot_prov_tests)
     add_executable(flowbot_edge_tests tests/test_edge.c)
     target_link_libraries(flowbot_edge_tests PRIVATE flowbot_core)
     add_test(NAME edge_cases COMMAND flowbot_edge_tests)
@@ -116,6 +122,11 @@ if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m
     add_test(NAME fault_injection
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fault_injection.py)
     set_tests_properties(fault_injection PROPERTIES TIMEOUT 120)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_device_client_e2e.py)
+        add_test(NAME device_client_e2e
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_device_client_e2e.py $<TARGET_FILE:flowbot_device_client_tests> $<TARGET_FILE:flowbot_sim>)
+        set_tests_properties(device_client_e2e PROPERTIES TIMEOUT 120)
+    endif()
     if(FLOWBOT_BUILD_SIMULATOR AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screenshots.py)
         add_test(NAME screenshots
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screenshots.py $<TARGET_FILE:flowbot_sim>)

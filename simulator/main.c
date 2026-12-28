@@ -37,6 +37,8 @@
 #include "flowbot/render.h"
 #include "flowbot/voice.h"
 #include "sdl_adapter.h"
+#include "flowbot/device_client.h"
+#include "host_transport.h"
 
 /* Interactive window renders the target board's logical display scaled
  * by an integer factor (see docs/BOARD.md). Default is the provisional
@@ -758,6 +760,58 @@ static int run_interactive(int logical_w, int logical_h, int scale,
     return smoke_failed ? 3 : 0;
 }
 
+
+/* ---------- --connect: scripted E2E turn against a (mock) backend ---------- */
+static void connect_event(void *ctx, const fb_client_event_t *ev) {
+    (void)ctx;
+    printf("event: kind=%d state=%s text=%.80s id=%s code=%s\n",
+           (int)ev->kind, fb_state_name(ev->state), ev->text, ev->id, ev->code);
+}
+
+static int run_connect(const char *base_url, const char *pairing_code) {
+    fb_host_transport_t ht;
+    fb_host_transport_init(&ht, base_url);
+    fb_client_transport_t tr;
+    fb_host_transport_fill(&ht, &tr);
+    fb_test_creds_reset();
+    fb_client_t c;
+    fb_client_init(&c, base_url, &tr, connect_event, NULL);
+    int fails = 0;
+#define CCHECK(cond, msg) do { if (!(cond)) { printf("connect: FAIL %s\n", msg); fails++; } } while (0)
+    CCHECK(fb_client_pair(&c, pairing_code, "FlowBot Sim") == FB_CLIENT_OK,
+           "pair");
+    CCHECK(fb_client_post_capabilities(&c, 320, 240, 16, true, 16000, 1,
+                                       "pcm_s16le") == FB_CLIENT_OK,
+           "capabilities");
+    CCHECK(fb_client_get_agent(&c) == FB_CLIENT_OK, "agent");
+    printf("connect: device=%s agent=%s\n", c.device_id, c.agent_id);
+    CCHECK(fb_client_create_voice_session(&c, "en") == FB_CLIENT_OK,
+           "voice session");
+    CCHECK(fb_client_voice_start(&c, NULL) == FB_CLIENT_OK, "voice.start");
+    int16_t pcm[320];
+    for (int i = 0; i < 320; i++) pcm[i] = (int16_t)(12000 * sinf(i * 0.1f));
+    for (int f = 0; f < 5; f++)
+        CCHECK(fb_client_voice_feed_audio(&c, pcm, 320) == FB_CLIENT_OK,
+               "voice.audio");
+    CCHECK(fb_client_voice_end(&c) == FB_CLIENT_OK, "voice.end");
+    /* Simulate inbound replies the WS transport would deliver. */
+    CCHECK(fb_client_handle_ws_message(
+               &c, "{\"v\":1,\"type\":\"voice.ready\",\"session_id\":\"x\"}") ==
+               FB_CLIENT_OK,
+           "ready dispatch");
+    CCHECK(fb_client_handle_ws_message(
+               &c, "{\"v\":1,\"type\":\"agent.state\",\"state\":\"success\"}") ==
+               FB_CLIENT_OK,
+           "agent.state dispatch");
+    CCHECK(fb_client_post_status(&c, "success", 90, "sim-connect") ==
+               FB_CLIENT_OK,
+           "status");
+    CCHECK(fb_client_revoke(&c) == FB_CLIENT_OK, "revoke");
+    printf("connect: %s (%d failures)\n", fails ? "FAIL" : "OK", fails);
+    return fails ? 1 : 0;
+#undef CCHECK
+}
+
 int main(int argc, char **argv) {
     const char *out_dir = "build/shots";
     sim_renderer_t sim_renderer = RENDER_SHARED;
@@ -767,6 +821,8 @@ int main(int argc, char **argv) {
     int width = 0, height = 0;
     int scale = 2;
     bool headless = false;
+    const char *connect_url = NULL;
+    const char *pairing_code = "246810";
     bool portrait = false;
     bool landscape = false;
     bool size_given = false;
@@ -789,12 +845,15 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             max_frames = atol(argv[++i]);
             if (max_frames < 0) { fprintf(stderr, "--frames must be >= 0\n"); return 2; }
-        } else if (strcmp(argv[i], "--perf") == 0) { perf = true;
+        } else if (strcmp(argv[i], "--connect") == 0 && i + 1 < argc) { connect_url = argv[++i]; }
+        else if (strcmp(argv[i], "--pairing-code") == 0 && i + 1 < argc) { pairing_code = argv[++i]; }
+        else if (strcmp(argv[i], "--perf") == 0) { perf = true;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("Usage: flowbot_sim [--headless --out DIR [--size PX | --portrait | --width PX --height PX]]\n"
                    "                   [--portrait | --landscape] [--scale 1..4]\n"
                    "  Interactive default: 320x240 landscape at 2x (640x480 window).\n"
                    "  Headless default:    320x240 landscape stills.\n"
+                   "  --connect URL [--pairing-code CODE]: scripted E2E turn vs mock backend.\n"
                    "  Face rendering defaults to the SHARED painter (src/lvgl_paint.c,\n"
                    "  the same RGB565 implementation the device LVGL view uses);\n"
                    "  --renderer legacy selects the RGB888 reference (src/render.c).\n");
@@ -818,6 +877,7 @@ int main(int argc, char **argv) {
                     : portrait ? BOARD_PORTRAIT_W : BOARD_LANDSCAPE_W;
     int logical_h = landscape ? BOARD_LANDSCAPE_H
                     : portrait ? BOARD_PORTRAIT_H : BOARD_LANDSCAPE_H;
+    if (connect_url) return run_connect(connect_url, pairing_code);
     if (headless) {
         if (wh_given) { logical_w = width; logical_h = height; }
         else if (size_given && !portrait && !landscape) { logical_w = size; logical_h = size; }

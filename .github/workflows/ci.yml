@@ -55,14 +55,15 @@ jobs:
           gcc $CFLAGS tests/test_hal.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_hal -lm
           gcc $CFLAGS tests/test_protocol.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_proto -lm
           gcc $CFLAGS tests/test_edge.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_edge -lm
+          gcc $CFLAGS tests/test_provisioning.c src/provisioning.c -o build-san/t_prov -lm
           gcc $CFLAGS tests/test_lvgl_paint.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_paint -lm
           # The REAL LVGL-gated view compiled with FB_HAVE_LVGL against the
           # pinned sources (descriptor lifetime, dirty invalidation).
           gcc $CFLAGS -DFB_HAVE_LVGL -DLV_CONF_INCLUDE_SIMPLE $LVGL_INC tests/test_lvgl_view.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c $LVGL_SRC -o build-san/t_view -lm
           # SDL adapter under sanitizers too (dummy video driver; strict
           # presentation path: update/copy failures would fail here).
-          gcc $CFLAGS -DFB_SIM_HAVE_SDL $(pkg-config --cflags sdl2) tests/test_sdl_adapter.c simulator/sdl_adapter.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_sdl -lm $(pkg-config --libs sdl2)
-          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view && SDL_VIDEODRIVER=dummy ./build-san/t_sdl
+          gcc $CFLAGS -Isimulator -DFB_SIM_HAVE_SDL $(pkg-config --cflags sdl2) tests/test_sdl_adapter.c simulator/sdl_adapter.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_sdl -lm $(pkg-config --libs sdl2)
+          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view && SDL_VIDEODRIVER=dummy ./build-san/t_sdl && ./build-san/t_prov
           python3 tests/test_mock_backend.py
           python3 tests/test_protocol_contract.py
           python3 tests/test_fault_injection.py
