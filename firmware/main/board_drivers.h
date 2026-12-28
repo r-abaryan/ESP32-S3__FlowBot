@@ -26,7 +26,8 @@ typedef struct {
     bool codec_seen;   /* ES8311 I2C probe answered */
     void *spi_dev;
     void *i2c_bus;
-    void *i2s_chan;
+    void *i2s_chan;   /* RX handle */
+    void *i2s_tx;     /* TX handle */
 } fb_board_t;
 
 /* Initialise buses + devices; fills board->hal. Always returns OK;

@@ -166,7 +166,7 @@ static fb_hal_result_t audio_write(void *ctx, const int16_t *buf,
     if (!buf) return FB_HAL_ERR_INVALID;
     if (!g_board || !g_board->audio_ok) return FB_HAL_ERR_NOT_SUPPORTED;
     size_t written = 0;
-    esp_err_t e = i2s_channel_write((i2s_chan_handle_t)g_board->i2s_chan, buf,
+    esp_err_t e = i2s_channel_write((i2s_chan_handle_t)g_board->i2s_tx, buf,
                                     frames * 2, &written, 100);
     return e == ESP_OK ? FB_HAL_OK : FB_HAL_ERR_IO;
 }
@@ -291,13 +291,13 @@ void fb_board_init_es3c28p(fb_board_t *board) {
     /* I2S std mode (TX+RX), 16 kHz mono provisional. */
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(
         I2S_NUM_0, I2S_ROLE_MASTER);
-    i2s_chan_handle_t chan = NULL;
-    e = i2s_new_channel(&chan_cfg, &chan);
+    i2s_chan_handle_t chan = NULL, tx_chan = NULL;
+    e = i2s_new_channel(&chan_cfg, &tx_chan, &chan);
     if (e == ESP_OK) {
         i2s_std_config_t std_cfg = {
             .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000),
             .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_SLOT_MODE_MONO,
-                                                        I2S_DATA_BIT_WIDTH_16B),
+                                                        I2S_DATA_BIT_WIDTH_16BIT),
             .gpio_cfg = {.mclk = FB_PIN_I2S_MCLK,
                          .bclk = FB_PIN_I2S_BCLK,
                          .ws = FB_PIN_I2S_WS,
@@ -306,11 +306,14 @@ void fb_board_init_es3c28p(fb_board_t *board) {
                          .invert_flags = {.mclk_inv = false,
                                           .bclk_inv = false,
                                           .ws_inv = false}}};
-        e = i2s_channel_init_std_mode(chan, &std_cfg);
+        e = i2s_channel_init_std_mode(tx_chan, &std_cfg);
+        if (e == ESP_OK) e = i2s_channel_init_std_mode(chan, &std_cfg);
     }
+    if (e == ESP_OK) e = i2s_channel_enable(tx_chan);
     if (e == ESP_OK) e = i2s_channel_enable(chan);
     board->audio_ok = (e == ESP_OK);
     board->i2s_chan = chan;
+    board->i2s_tx = tx_chan;
     ESP_LOGI(TAG, "I2S init %s (UNVERIFIED)", board->audio_ok ? "ok" : "FAILED");
 
     /* Battery ADC unit (divider uncalibrated). */
