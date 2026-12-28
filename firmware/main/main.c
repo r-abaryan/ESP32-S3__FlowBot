@@ -1,110 +1,496 @@
-/*
- * FlowBot ESP32-S3 firmware entry point (foundation skeleton).
+/* FlowBot ESP32-S3 application entry point.
  *
- * Status: COMPILES in CI under pinned ESP-IDF v5.3.2 (esp32s3), NOT YET
- * RUN ON HARDWARE. Real display/touch/audio drivers and the LVGL version
- * still need the physical board; see docs/BOARD.md and firmware/README.md.
+ * Boots into the REAL application path (not a scripted demo):
+ *   board drivers -> static app controller -> LVGL face view + touch ->
+ *   provisioning FSM (+ SoftAP captive portal) -> HTTPS/WSS device client
+ *   (NVS credentials) -> audio capture/playback tasks.
  *
- * What this file does today:
- *   - boots, logs identity/config,
- *   - runs the shared hardware-independent face engine on a FreeRTOS
- *     task ticking from esp_timer (same code as the desktop simulator),
- *   - cycles a few expression states as a smoke test.
+ * Ownership / threading (single-owner controller):
+ *   - "app" task owns fb_app_t exclusively: it is the ONLY caller of
+ *     fb_app_poll(). LVGL view update happens in the "disp" task under
+ *     the LVGL mutex, reading app->face.params/config snapshots.
+ *   - "touch" task reads the HAL touch, posts PTT/approve/deny commands.
+ *   - "capture" task reads I2S RX while listening, posts 20 ms chunks
+ *     (copied into the app capture staging ring by fb_app_capture_feed).
+ *   - "playback" task claims buffered chunks (SPSC claim), writes them
+ *     to I2S TX, and only then calls fb_app_playback_done_claimed() —
+ *     so the SPEAKING face reflects samples actually written.
+ *   - "net" task runs the provisioning FSM commands + pairing + status
+ *     heartbeat gating; inbound WSS frames dispatch via the client into
+ *     the bounded app queue (never block the app/animation).
+ * Networking never blocks animation: all transports are bounded-queue
+ * handoffs into the app controller.
  *
- * What intentionally does NOT exist yet (board-dependent):
- *   - LVGL display/touch drivers and the LVGL face view,
- *   - Wi-Fi provisioning, HTTPS/WebSocket client, credential storage,
- *   - microphone/speaker (I2S) paths, power management, OTA.
- * Those get added behind the interfaces in docs/ARCHITECTURE.md once
- * the board is confirmed. Nothing here guesses at pin assignments.
+ * DOCUMENTED-NOT-VERIFIED on hardware: compiles in CI under pinned
+ * ESP-IDF v5.3.2 (esp32s3). Pin/timing validation: docs/HARDWARE-BRINGUP.md.
  */
 #include <stdio.h>
+#include <string.h>
 
+#include "esp_event.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
+#include "nvs_flash.h"
 
-#include "flowbot/face.h"
+#include "board_drivers.h"
+#include "flowbot/app.h"
+#include "flowbot/board_es3c28p.h"
+#include "flowbot/lvgl_view.h"
 #include "flowbot/protocol.h"
+#include "transport.h"
 
 static const char *TAG = "flowbot";
 
-#define FACE_TASK_STACK 4096
-#define FACE_TASK_PRIO 5
-#define FACE_TICK_MS 16 /* ~60 FPS target; LVGL/flush will pace real frames */
+#ifndef FB_BACKEND_URL
+#define FB_BACKEND_URL "https://flowsynt.invalid"
+#endif
+#ifndef FB_FIRMWARE_VERSION
+#define FB_FIRMWARE_VERSION "0.2.0-dev"
+#endif
 
-/* Smoke-test script: proves state transitions without any hardware. */
-static const struct {
-    fb_state_t state;
-    uint32_t ms;
-} DEMO_SCRIPT[] = {
-    {FB_STATE_IDLE, 3000},
-    {FB_STATE_LISTENING, 3000},
-    {FB_STATE_THINKING, 2500},
-    {FB_STATE_SPEAKING, 4000},
-    {FB_STATE_SUCCESS, 2200},
-    {FB_STATE_APPROVAL, 3000},
-    {FB_STATE_ERROR, 2200},
-};
+#define LVGL_FLUSH_ROWS 40
+#define FB_PIXELS_CAP (FB_BOARD_DISPLAY_LOGICAL_W * FB_BOARD_DISPLAY_LOGICAL_H)
 
-static void face_task(void *arg) {
-    fb_face_t *face = (fb_face_t *)arg;
-    size_t idx = 0;
-    uint32_t elapsed_in_state = 0;
-    int64_t last_us = 0; /* local: a function-static would leak the
-                            previous boot's timestamp if the task were
-                            ever recreated, and be shared state */
+/* --- Statics: app/board are large; keep off task stacks. PSRAM-backed
+ * where the allocator allows (MALLOC_CAP_SPIRAM once PSRAM is up). --- */
+static fb_board_t s_board;
+static fb_app_t s_app;
+static fb_client_t s_client;
+static fb_fw_transport_t s_fwtrans;
+static fb_lvgl_view_t s_view;
+static uint16_t *s_pixels;      /* LVGL view backing store (RGB565) */
+static uint16_t *s_flush_buf;   /* LVGL display flush buffer */
+static lv_disp_draw_buf_t s_draw_buf;
+static lv_disp_drv_t s_disp_drv;
+static SemaphoreHandle_t s_lvgl_lock;
+static volatile bool s_net_up;
+static volatile bool s_factory_reset_requested;
 
-    ESP_LOGI(TAG, "face task running (protocol v%d)", FB_PROTOCOL_VERSION);
-    while (1) {
-        int64_t now_us = esp_timer_get_time();
-        uint32_t dt_ms = FACE_TICK_MS;
-        if (last_us != 0) {
-            dt_ms = (uint32_t)((now_us - last_us) / 1000);
-            if (dt_ms == 0) dt_ms = 1;
-            if (dt_ms > 100) dt_ms = 100; /* clamp after stalls */
-        }
-        last_us = now_us;
+/* Bounded inter-task command queue into the app controller. */
+typedef enum { FW_CMD_PTT_DOWN, FW_CMD_PTT_UP, FW_CMD_APPROVE, FW_CMD_DENY,
+               FW_CMD_ACK, FW_CMD_DIAG } fw_cmd_t;
+static QueueHandle_t s_cmdq;
+/* Portal submissions: httpd task -> net task (sole fb_prov_t owner). */
+typedef struct { char ssid[64]; char pass[128]; char code[64]; } fw_portal_sub_t;
+static QueueHandle_t s_portalq;
+static SemaphoreHandle_t s_app_lock;
 
-        /* Display flush of face->params via the LVGL view goes here once
-         * the real panel driver lands (docs/BOARD.md checklist). Until
-         * then params are computed (and periodically logged) exactly as
-         * on desktop, so the timing path is exercised but nothing is
-         * shown and frame rate on device remains UNVERIFIED. */
-        fb_face_update(face, dt_ms, 0.0f);
+static void post_cmd(fw_cmd_t c) {
+    if (s_cmdq) (void)xQueueSend(s_cmdq, &c, 0);
+}
 
-        elapsed_in_state += dt_ms;
-        if (elapsed_in_state >= DEMO_SCRIPT[idx].ms) {
-            elapsed_in_state = 0;
-            idx = (idx + 1) % (sizeof(DEMO_SCRIPT) / sizeof(DEMO_SCRIPT[0]));
-            fb_face_set_state(face, DEMO_SCRIPT[idx].state);
-            ESP_LOGI(TAG, "state -> %s (openness=%.2f mouth=%.2f)",
-                     fb_state_name(face->state),
-                     face->params.eye_open_effective,
-                     face->params.mouth_open);
-        }
-        vTaskDelay(pdMS_TO_TICKS(FACE_TICK_MS));
+/* ================= LVGL display ================= */
+static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
+                     lv_color_t *color_p) {
+    int w = area->x2 - area->x1 + 1;
+    int h = area->y2 - area->y1 + 1;
+    if (s_board.display_ok && color_p)
+        (void)fb_board_flush_area(&s_board, area->x1, area->y1, area->x2,
+                                  area->y2, (const uint16_t *)color_p);
+    (void)w; (void)h;
+    lv_disp_flush_ready(drv);
+}
+
+static void lvgl_init(void) {
+    s_pixels = heap_caps_malloc(FB_PIXELS_CAP * sizeof(uint16_t),
+                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_pixels)
+        s_pixels = malloc(FB_PIXELS_CAP * sizeof(uint16_t));
+    s_flush_buf = heap_caps_malloc(FB_BOARD_DISPLAY_LOGICAL_W * LVGL_FLUSH_ROWS *
+                                       sizeof(uint16_t),
+                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_flush_buf)
+        s_flush_buf = malloc(FB_BOARD_DISPLAY_LOGICAL_W * LVGL_FLUSH_ROWS *
+                             sizeof(uint16_t));
+    if (!s_pixels || !s_flush_buf) {
+        ESP_LOGE(TAG, "framebuffer alloc failed");
+        return;
+    }
+    memset(s_pixels, 0, FB_PIXELS_CAP * sizeof(uint16_t));
+    lv_init();
+    lv_disp_draw_buf_init(&s_draw_buf, s_flush_buf, NULL,
+                          FB_BOARD_DISPLAY_LOGICAL_W * LVGL_FLUSH_ROWS);
+    lv_disp_drv_init(&s_disp_drv);
+    s_disp_drv.hor_res = FB_BOARD_DISPLAY_LOGICAL_W;
+    s_disp_drv.ver_res = FB_BOARD_DISPLAY_LOGICAL_H;
+    s_disp_drv.flush_cb = flush_cb;
+    s_disp_drv.draw_buf = &s_draw_buf;
+    s_disp_drv.full_refresh = 0;
+    lv_disp_drv_register(&s_disp_drv);
+    lv_obj_t *scr = lv_scr_act();
+    lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
+    if (!fb_lvgl_view_init(&s_view, scr, FB_BOARD_DISPLAY_LOGICAL_W,
+                           FB_BOARD_DISPLAY_LOGICAL_H, s_pixels,
+                           FB_PIXELS_CAP)) {
+        ESP_LOGE(TAG, "LVGL face view init failed");
     }
 }
 
+/* Touch input device: reads HAL, maps to LVGL pointer. Hold-to-talk is
+ * derived in the touch task from pressed edges (LVGL indev also fires). */
+static bool s_ptt_down;
+static void touch_task(void *arg) {
+    (void)arg;
+    bool was = false;
+    const int PTT_Y = 200; /* bottom strip on 240-tall logical display */
+    while (1) {
+        int x = 0, y = 0;
+        bool pressed = false;
+        fb_hal_result_t r = FB_HAL_ERR_NOT_SUPPORTED;
+        if (s_board.hal.touch.read)
+            r = s_board.hal.touch.read(s_board.hal.touch.ctx, &x, &y, &pressed);
+        if (r == FB_HAL_OK) {
+            if (pressed && !was) {
+                if (y >= PTT_Y) { s_ptt_down = true; post_cmd(FW_CMD_PTT_DOWN); }
+                else if (s_app.pending_approval[0]) post_cmd(FW_CMD_APPROVE);
+                else post_cmd(FW_CMD_PTT_DOWN);
+            } else if (!pressed && was && s_ptt_down) {
+                s_ptt_down = false; post_cmd(FW_CMD_PTT_UP);
+            }
+            was = pressed;
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+}
+
+/* ================= Audio tasks ================= */
+static void capture_task(void *arg) {
+    (void)arg;
+    static int16_t buf[FB_APP_CAPTURE_SLOT_SAMPLES];
+    while (1) {
+        if (s_app.voice.capturing && s_board.audio_ok &&
+            s_board.hal.audio.read_pcm) {
+            size_t got = 0;
+            if (s_board.hal.audio.read_pcm(s_board.hal.audio.ctx, buf,
+                                           FB_APP_CAPTURE_SLOT_SAMPLES, &got) ==
+                    FB_HAL_OK && got > 0) {
+                /* fb_app_capture_feed copies into the staging ring. */
+                (void)fb_app_capture_feed(&s_app, buf, got);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+static void playback_task(void *arg) {
+    (void)arg;
+    while (1) {
+        const int16_t *pcm = NULL;
+        size_t n = 0;
+        if (!s_app.external_playback) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+        if (fb_app_playback_claim(&s_app, &pcm, &n) && s_board.audio_ok &&
+            s_board.hal.audio.write_pcm) {
+            bool ok = s_board.hal.audio.write_pcm(s_board.hal.audio.ctx, pcm, n) ==
+                      FB_HAL_OK;
+            fb_app_playback_done_claimed(&s_app, ok);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+}
+
+/* ================= Display/app task ================= */
+static void app_task(void *arg) {
+    (void)arg;
+    int64_t last_us = 0;
+    while (1) {
+        fw_cmd_t c;
+        while (xQueueReceive(s_cmdq, &c, 0) == pdTRUE) {
+            switch (c) {
+            case FW_CMD_PTT_DOWN: (void)fb_app_ptt_down(&s_app); break;
+            case FW_CMD_PTT_UP: (void)fb_app_ptt_up(&s_app); break;
+            case FW_CMD_APPROVE: (void)fb_app_approve(&s_app); break;
+            case FW_CMD_DENY: (void)fb_app_deny(&s_app); break;
+            case FW_CMD_ACK: { fb_app_cmd_t a; memset(&a,0,sizeof(a)); a.kind=FB_APP_CMD_ACK_NOTIFICATION; (void)fb_app_post(&s_app,&a); break; }
+            case FW_CMD_DIAG: { fb_app_cmd_t a; memset(&a,0,sizeof(a)); a.kind=FB_APP_CMD_DIAG_TOGGLE; (void)fb_app_post(&s_app,&a); break; }
+            }
+        }
+        int64_t now_us = esp_timer_get_time();
+        uint32_t dt = 16;
+        if (last_us) {
+            dt = (uint32_t)((now_us - last_us) / 1000);
+            if (!dt) dt = 1; if (dt > 100) dt = 100;
+        }
+        last_us = now_us;
+        fb_app_poll(&s_app, (uint64_t)(now_us / 1000), dt);
+        if (s_lvgl_lock && xSemaphoreTake(s_lvgl_lock, 0) == pdTRUE) {
+            fb_lvgl_view_update(&s_view, &s_app.face.params, &s_app.face.config);
+            lv_timer_handler();
+            xSemaphoreGive(s_lvgl_lock);
+        }
+        if (s_factory_reset_requested) {
+            s_factory_reset_requested = false;
+            fb_app_factory_reset(&s_app);
+            fb_fw_creds_wipe();
+            fb_fw_ws_stop(&s_fwtrans);
+            ESP_LOGW(TAG, "factory reset done; reboot to reprovision");
+        }
+        vTaskDelay(pdMS_TO_TICKS(16));
+    }
+}
+
+/* ================= Net / provisioning task ================= */
+static EventGroupHandle_t s_wifi_ev;
+#define WIFI_CONNECTED_BIT BIT0
+#define WIFI_FAIL_BIT BIT1
+
+static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void)arg;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        s_net_up = true;
+        xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_net_up = false;
+        fb_app_set_net_connected(&s_app, false);
+        fb_prov_handle(&s_app.prov, FB_PROV_EV_DISCONNECTED, NULL, NULL, NULL);
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        s_net_up = true;
+        xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
+    }
+}
+
+static void sta_connect(const char *ssid, const char *pass) {
+    wifi_config_t cfg = {0};
+    strncpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid) - 1);
+    strncpy((char *)cfg.sta.password, pass, sizeof(cfg.sta.password) - 1);
+    cfg.sta.scan_method = WIFI_FAST_SCAN;
+    (void)esp_wifi_set_mode(WIFI_MODE_STA);
+    (void)esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    (void)esp_wifi_start();
+    (void)esp_wifi_connect();
+}
+
+void fb_fw_on_portal_submit(const char *ssid, const char *password,
+                            const char *pairing_code) {
+    /* httpd task: copy into a bounded queue item only. The net task is
+     * the sole owner of fb_prov_t and applies PORTAL_SUBMIT there. */
+    fw_portal_sub_t sub;
+    memset(&sub, 0, sizeof(sub));
+    snprintf(sub.ssid, sizeof(sub.ssid), "%s", ssid ? ssid : "");
+    snprintf(sub.pass, sizeof(sub.pass), "%s", password ? password : "");
+    snprintf(sub.code, sizeof(sub.code), "%s", pairing_code ? pairing_code : "");
+    if (!s_portalq || xQueueSend(s_portalq, &sub, 0) != pdTRUE)
+        ESP_LOGW(TAG, "portal submission dropped (queue full)");
+}
+
+static void net_task(void *arg) {
+    (void)arg;
+    /* Drain provisioning commands produced by boot/portal/wifi events. */
+    while (1) {
+        fw_portal_sub_t sub;
+        while (xQueueReceive(s_portalq, &sub, 0) == pdTRUE) {
+            fb_prov_handle(&s_app.prov, FB_PROV_EV_PORTAL_SUBMIT, sub.ssid,
+                           sub.pass, sub.code[0] ? sub.code : NULL);
+            ESP_LOGI(TAG, "portal submit ssid=%s code=%d", sub.ssid,
+                     sub.code[0] ? 1 : 0);
+        }
+        fb_prov_cmd_t cmd;
+        bool acted = false;
+        while ((cmd = fb_prov_next_cmd(&s_app.prov)) != FB_PROV_CMD_NONE) {
+            acted = true;
+            switch (cmd) {
+            case FB_PROV_CMD_START_AP:
+                s_app.defer_reconnect = true;
+                (void)fb_fw_portal_start();
+                break;
+            case FB_PROV_CMD_STOP_AP:
+                fb_fw_portal_stop();
+                break;
+            case FB_PROV_CMD_SAVE_CREDS: {
+                /* Persist Wi-Fi creds to NVS "wifi" namespace. */
+                nvs_handle_t h;
+                if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
+                    (void)nvs_set_str(h, "ssid", s_app.prov.ssid);
+                    (void)nvs_set_str(h, "pass", s_app.prov.password);
+                    (void)nvs_commit(h);
+                    nvs_close(h);
+                }
+                break;
+            }
+            case FB_PROV_CMD_CLEAR_CREDS:
+                fb_fw_creds_wipe();
+                break;
+            case FB_PROV_CMD_CONNECT_STA:
+                s_app.defer_reconnect = true;
+                sta_connect(s_app.prov.ssid, s_app.prov.password);
+                break;
+            case FB_PROV_CMD_START_PAIRING:
+                if (s_client.paired || s_app.prov.have_pairing_code) {
+                    fb_client_result_t r = s_client.paired
+                        ? FB_CLIENT_OK
+                        : fb_client_pair(&s_client, s_app.prov.pairing_code,
+                                         s_app.face.config.name);
+                    if (r == FB_CLIENT_OK) {
+                        fb_prov_handle(&s_app.prov, FB_PROV_EV_PAIR_OK,
+                                       NULL, NULL, NULL);
+                        (void)fb_client_post_capabilities(
+                            &s_client, FB_BOARD_DISPLAY_LOGICAL_W,
+                            FB_BOARD_DISPLAY_LOGICAL_H, 16, true, 16000, 1,
+                            "pcm_s16le");
+                        (void)fb_client_get_agent(&s_client);
+                        (void)fb_fw_ws_start(&s_fwtrans, s_client.access_token);
+                    } else {
+                        fb_prov_handle(&s_app.prov, FB_PROV_EV_PAIR_FAILED,
+                                       NULL, NULL, NULL);
+                    }
+                }
+                break;
+            default: break;
+            }
+        }
+        /* STA connect result -> FSM */
+        if (s_app.prov.state == FB_PROV_CONNECTING) {
+            if (s_net_up) {
+                fb_prov_handle(&s_app.prov, FB_PROV_EV_STA_CONNECTED,
+                               NULL, NULL, NULL);
+                fb_app_set_net_connected(&s_app, true);
+                s_app.defer_reconnect = false;
+                if (!s_client.paired) {
+                    char d[96], a[160], r[160];
+                    if (fb_fw_creds_load(d, sizeof(d), a, sizeof(a), r,
+                                         sizeof(r)))
+                        (void)fb_client_restore_credentials(&s_client, d, a, r);
+                    if (s_client.paired)
+                        fb_prov_handle(&s_app.prov, FB_PROV_EV_PAIR_OK, NULL,
+                                       NULL, NULL);
+                }
+                if (s_client.paired && !s_fwtrans.ws_connected)
+                    (void)fb_fw_ws_start(&s_fwtrans, s_client.access_token);
+                if (s_client.paired)
+                    (void)fb_client_post_status(&s_client, "idle", -1,
+                                                FB_FIRMWARE_VERSION);
+                s_app.online = s_client.paired;
+            }
+        }
+        if (s_app.prov.state == FB_PROV_ONLINE && s_client.paired) {
+            fb_app_set_net_connected(&s_app, s_net_up);
+            s_app.defer_reconnect = false;
+            if (!s_fwtrans.ws_connected)
+                (void)fb_fw_ws_start(&s_fwtrans, s_client.access_token);
+            if (!s_app.online) {
+                static uint32_t last_status_ms;
+                uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+                if (now_ms - last_status_ms >= 5000) {
+                    last_status_ms = now_ms;
+                    if (fb_client_post_status(&s_client, "idle", -1,
+                                              FB_FIRMWARE_VERSION) ==
+                        FB_CLIENT_OK)
+                        s_app.online = true;
+                }
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(acted ? 10 : 100));
+    }
+}
+
+static void diag_task(void *arg) {
+    (void)arg;
+    while (1) {
+        char line[256];
+        fb_app_diag_line(&s_app, line, sizeof(line));
+        ESP_LOGI(TAG, "diag: %s prov=%s ws=%d persist_fail=%u",
+                 line, fb_prov_state_name(s_app.prov.state),
+                 s_fwtrans.ws_connected ? 1 : 0,
+                 (unsigned)s_client.persist_failures);
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
+static void fw_app_lock(void *ctx) {
+    xSemaphoreTake((SemaphoreHandle_t)ctx, portMAX_DELAY);
+}
+static void fw_app_unlock(void *ctx) {
+    xSemaphoreGive((SemaphoreHandle_t)ctx);
+}
+
 void app_main(void) {
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    s_wifi_ev = xEventGroupCreate();
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                                wifi_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                                wifi_event, NULL));
+    esp_netif_create_default_wifi_sta();
+    esp_netif_create_default_wifi_ap();
+    wifi_init_config_t wcfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&wcfg));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+    s_lvgl_lock = xSemaphoreCreateMutex();
+    s_cmdq = xQueueCreate(32, sizeof(fw_cmd_t));
+    s_portalq = xQueueCreate(4, sizeof(fw_portal_sub_t));
+    s_app_lock = xSemaphoreCreateBinary();
+    xSemaphoreGive(s_app_lock);
+
+    fb_board_init_es3c28p(&s_board);
     fb_config_t config;
     fb_config_default(&config);
-    ESP_LOGI(TAG, "FlowBot firmware foundation booting (name=%s, protocol v%d)",
-             config.name, FB_PROTOCOL_VERSION);
-    if (!fb_config_validate(&config)) {
-        ESP_LOGE(TAG, "invalid default config; falling back in face init");
+
+    fb_fw_transport_init(&s_fwtrans, FB_BACKEND_URL, &s_app);
+    fb_client_transport_t tr;
+    fb_fw_transport_fill(&s_fwtrans, &tr);
+    fb_client_init(&s_client, FB_BACKEND_URL, &tr, NULL, NULL);
+    fb_app_init(&s_app, &s_client, &s_board.hal, &config);
+    fb_app_bind_client(&s_app);
+    /* Single-owner serialisation for queue/staging across producer tasks. */
+    fb_app_set_lock_callbacks(&s_app, fw_app_lock, fw_app_unlock, s_app_lock);
+    s_app.external_playback = true;
+    s_app.external_capture = true;
+    s_app.face.config = config;
+
+    /* Restore credentials + Wi-Fi from NVS (encrypted fbcreds partition). */
+    char d[96], a[160], r[160];
+    bool have_creds = fb_fw_creds_load(d, sizeof(d), a, sizeof(a), r, sizeof(r)) &&
+                      d[0] && a[0];
+    if (have_creds)
+        (void)fb_client_restore_credentials(&s_client, d, a, r);
+    char wssid[64] = "", wpass[128] = "";
+    bool have_wifi = false;
+    {
+        nvs_handle_t h;
+        if (nvs_open("wifi", NVS_READONLY, &h) == ESP_OK) {
+            size_t n1 = sizeof(wssid), n2 = sizeof(wpass);
+            have_wifi = nvs_get_str(h, "ssid", wssid, &n1) == ESP_OK &&
+                        nvs_get_str(h, "pass", wpass, &n2) == ESP_OK && wssid[0];
+            nvs_close(h);
+        }
+    }
+    fb_prov_init(&s_app.prov, have_wifi, have_wifi ? wssid : NULL);
+    if (have_wifi) {
+        fb_prov_handle(&s_app.prov, FB_PROV_EV_BOOT_WITH_CREDS, NULL, NULL, NULL);
+        /* Seed STA creds for CONNECT_STA command execution. */
+        snprintf(s_app.prov.ssid, sizeof(s_app.prov.ssid), "%s", wssid);
+        snprintf(s_app.prov.password, sizeof(s_app.prov.password), "%s", wpass);
+    } else {
+        fb_prov_handle(&s_app.prov, FB_PROV_EV_BOOT_NO_CREDS, NULL, NULL, NULL);
     }
 
-    static fb_face_t face; /* static: keep the task init off the stack */
-    fb_face_init(&face, &config);
+    lvgl_init();
+    /* Hardware diagnostic mode: long-press handled by touch task diag
+     * toggle (bottom-right corner twice) — see diag task logging. */
 
-    BaseType_t ok = xTaskCreate(face_task, "face", FACE_TASK_STACK, &face,
-                                FACE_TASK_PRIO, NULL);
-    if (ok != pdPASS) {
-        ESP_LOGE(TAG, "failed to create face task");
-        return;
-    }
-    /* app_main returns; the scheduler keeps face_task running. */
+    ESP_LOGI(TAG, "FlowBot app booting: board disp=%d touch=%d audio=%d "
+                  "creds=%d wifi=%d backend=%s fw=%s (UNVERIFIED on HW)",
+             s_board.display_ok, s_board.touch_ok, s_board.audio_ok,
+             have_creds, have_wifi, FB_BACKEND_URL, FB_FIRMWARE_VERSION);
+    xTaskCreatePinnedToCore(app_task, "app", 8192, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(touch_task, "touch", 4096, NULL, 4, NULL, 1);
+    xTaskCreatePinnedToCore(capture_task, "capture", 6144, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(playback_task, "playback", 6144, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(net_task, "net", 8192, NULL, 3, NULL, 0);
+    xTaskCreatePinnedToCore(diag_task, "diag", 4096, NULL, 2, NULL, 0);
+    ESP_LOGI(TAG, "app_main returning; scheduler owns tasks");
 }

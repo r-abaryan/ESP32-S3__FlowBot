@@ -212,8 +212,8 @@ int main(int argc, char **argv) {
                       FB_CLIENT_OK,
                   "approval decision via HTTP");
             CHECK(fb_client_decide_approval_http(&c, aid, "deny") ==
-                      FB_CLIENT_ERR_HTTP,
-                  "re-decide -> 409 HTTP error");
+                      FB_CLIENT_OK,
+                  "re-decide is idempotent no-op (never re-sent)");
         } else {
             CHECK(0, "approval_id parsed from create response");
         }

@@ -1,3 +1,32 @@
+# STATUS — final hardware-independent integration pass (2026-12-28, local)
+
+- Voice: snapshot-under-lock event flush (no post-unlock mutation), preallocated
+  PCM pool (640-sample slots, no per-frame malloc), retired-ID ring (64) +
+  monotonic watermark (no reuse of ANY retired id), completion requires real
+  playback. test_voice 78 checks.
+- JSON: src/json_min.c bounded strict parser (dup keys, trailing garbage,
+  no silent truncation) replaces substring parsing in device_client.
+  Session validation on all voice-scoped inbound (enforce_sessions set by
+  app bind), response_audio base64 PCM decode, approval idempotency
+  (never re-sent), persist-failure counting + save-verify NVS store,
+  device-seeded reconnect backoff. test_json_client 30 checks.
+- App controller (src/app.c): single-owner fb_app_poll, bounded command
+  queue + lock hooks, capture staging ring, playback pool with SPSC claim;
+  SPEAKING face only while samples actually written; buffered != played;
+  deferred offline upload; heartbeat/reconnect gated by net+provisioning.
+  test_app 31 checks.
+- Simulator `--lifecycle`: full turn vs live mock incl. real 6400-sample
+  response_audio -> HAL mock writes (lifecycle_e2e PASS locally).
+- Firmware main.c rewritten: LVGL view+touch, capture/playback tasks,
+  provisioning FSM + SoftAP captive portal (provisioning_portal.c),
+  production HTTPS/WSS transport (transport.c, cert verification on),
+  NVS fbcreds (encrypted nvs_keys partition) + wifi namespace, diag task,
+  factory reset. COMPILE-ONLY until CI confirms; never run on hardware.
+- Local: ctest 17/17 PASS (simulator ON). ASan/UBSan via CI sanitizers job
+  (new suites added there; Alpine sandbox cannot link ASan).
+- NOT verified: ESP32-S3 firmware compile in CI (pending this push),
+  any on-device run (LVGL flush, touch map, I2S/codec, FPS, TLS certs).
+
 # STATUS.md
 
 Last updated: 2026-12-28 (PR #2 follow-up review corrections + device client/provisioning)

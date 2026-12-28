@@ -4,6 +4,8 @@ idf_component_register(
     SRCS
         "main.c"
         "board_drivers.c"
+        "transport.c"
+        "provisioning_portal.c"
         "../../src/face.c"
         "../../src/render.c"
         "../../src/protocol.c"
@@ -13,6 +15,8 @@ idf_component_register(
         "../../src/lvgl_view.c"
         "../../src/provisioning.c"
         "../../src/device_client.c"
+        "../../src/json_min.c"
+        "../../src/app.c"
     INCLUDE_DIRS
         "."
         "../../include"
@@ -26,5 +30,10 @@ idf_component_register(
         esp_event
         driver
         esp_adc
+        esp_http_client
+        esp_websocket_client
+        esp_http_server
+        mbedtls
+        heap
 )
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FB_HAVE_LVGL LV_CONF_INCLUDE_SIMPLE)

@@ -821,20 +821,34 @@ class Handler(BaseHTTPRequestHandler):
                     frames = audio_frames.get(sid, 0)
                     text = ("hello FlowBot, this is a mock transcript"
                             if frames else "")
+                    # Session-scoped replies: echo the device session id so
+                    # stale-session rejection is testable end to end.
                     send({"v": PROTOCOL_VERSION, "type": "voice.transcript",
                           "session_id": sid, "text": text, "mock": True})
+                    # Deterministic synthetic TTS reply (base64 pcm_s16le,
+                    # 0.4 s of a sine at the negotiated 16 kHz mono format)
+                    # so playback lifecycle can be tested with real payload.
+                    import base64 as _b64, math as _math, struct as _st
+                    _pcm = _st.pack("<6400h", *(
+                        int(8000 * _math.sin(2 * _math.pi * 440 * i / 16000))
+                        for i in range(6400)))
+                    send({"v": PROTOCOL_VERSION, "type": "voice.response_audio",
+                          "session_id": sid,
+                          "audio_b64": _b64.b64encode(_pcm).decode(),
+                          "format": "pcm_s16le", "sample_rate_hz": 16000,
+                          "channels": 1})
                     send({"v": PROTOCOL_VERSION, "type": "agent.state",
-                          "state": "thinking"})
+                          "state": "thinking", "session_id": sid})
                     time.sleep(0.3)
                     send({"v": PROTOCOL_VERSION, "type": "agent.state",
-                          "state": "speaking",
+                          "state": "speaking", "session_id": sid,
                           "text": "Mock reply: I heard you."})
                     time.sleep(0.3)
                     send({"v": PROTOCOL_VERSION, "type": "agent.state",
-                          "state": "success"})
+                          "state": "success", "session_id": sid})
                     time.sleep(0.2)
                     send({"v": PROTOCOL_VERSION, "type": "agent.state",
-                          "state": "idle"})
+                          "state": "idle", "session_id": sid})
                 elif mtype == "approval.decision":
                     # Device relays the owner's tap; the platform (mock:
                     # HTTP endpoint) is the source of truth for decisions.

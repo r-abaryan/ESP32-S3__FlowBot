@@ -36,6 +36,8 @@ extern "C" {
 #define FB_VOICE_MAX_FRAME_SAMPLES 16000 /* 1 s @16 kHz hard per-frame bound */
 #define FB_VOICE_QUEUE_MAX_SAMPLES 48000 /* 3 s @16 kHz queued-audio bound */
 #define FB_VOICE_PENDING_EVENTS 16       /* events queued while locked */
+#define FB_VOICE_POOL_FRAME_SAMPLES 640  /* preallocated pool slot (40 ms @16 kHz); larger feeds chunk into slots */
+#define FB_VOICE_RETIRED_IDS 64          /* ring of recently retired session ids (reuse guard) */
 
 typedef enum {
     FB_VOICE_IDLE = 0,
@@ -85,15 +87,20 @@ typedef void (*fb_voice_event_cb)(void *ctx, fb_voice_event_t event,
                                   uint32_t session_id);
 
 /* One queued capture frame. Ownership: fb_voice_feed_pcm() COPIES the
- * caller's samples into voice-owned storage, so the caller may reuse or
- * free its scratch buffer as soon as feed returns. fb_voice_pop_frame()
- * TRANSFERS ownership of that copy to the caller, who must release it
- * with fb_voice_frame_dispose() (or free()). Frames still queued when a
- * turn is cleared/cancelled/failed are freed by the voice machine. */
+ * caller's samples into the preallocated voice pool (chunked into
+ * FB_VOICE_POOL_FRAME_SAMPLES slots), so the caller may reuse or free
+ * its scratch buffer as soon as feed returns. fb_voice_pop_frame()
+ * TRANSFERS ownership of the pool slot to the caller, who must release
+ * it with fb_voice_frame_dispose() before the slot can be reused
+ * (never free() pooled samples). Frames still queued when a turn is
+ * cleared/cancelled/failed return their slots to the pool internally. */
 typedef struct {
-    const int16_t *samples;
+    const int16_t *samples; /* when pooled: points into the voice pool, valid until dispose */
     size_t count;
     uint32_t seq;
+    size_t pool_slot;       /* internal: pool slot index (when pooled) */
+    void *pool_owner;       /* internal: owning fb_voice_t (when pooled) */
+    bool pooled;            /* internal: samples live in the preallocated pool */
 } fb_voice_frame_t;
 
 typedef struct {
@@ -122,6 +129,15 @@ typedef struct {
     uint32_t next_frame_seq;
     uint32_t next_session_id;  /* auto-id source; 0 = exhausted (no wrap) */
     uint32_t last_session_id;  /* most recently retired id (reuse guard) */
+    uint32_t highest_session_id; /* watermark: no session id <= this may be reissued */
+    uint32_t retired_ids[FB_VOICE_RETIRED_IDS]; /* ring of all recently retired ids */
+    size_t retired_head;     /* next ring write position */
+    size_t retired_count;    /* valid ring entries (<= FB_VOICE_RETIRED_IDS) */
+    /* Preallocated PCM pool: allocated once with the object (declare
+     * fb_voice_t statically on ESP32-S3). feed copies into free slots;
+     * pop transfers a slot; dispose returns it. No per-frame malloc. */
+    int16_t pool[FB_VOICE_QUEUE_FRAMES][FB_VOICE_POOL_FRAME_SAMPLES];
+    bool pool_inuse[FB_VOICE_QUEUE_FRAMES];
     size_t queued_samples;     /* samples currently held in the queue */
     uint32_t queue_peak_samples; /* high-water mark of queued_samples */
     fb_voice_pending_event_t pending[FB_VOICE_PENDING_EVENTS];

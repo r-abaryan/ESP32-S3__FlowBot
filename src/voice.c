@@ -27,6 +27,9 @@ static void unlock_voice(fb_voice_t *v) {
     if (v && v->unlock_cb) v->unlock_cb(v->lock_ctx);
 }
 
+#define VOICE_LOCK(v) lock_voice(v)
+#define VOICE_UNLOCK_FLUSH(v) do { unlock_voice(v); flush_events(v); } while (0) /* flush re-locks only to snapshot */
+
 /* Queue an event for delivery after unlock. Bounded buffer; overflow
  * drops the NEWEST event (state is already committed, so a dropped
  * notification never corrupts the machine). */
@@ -40,18 +43,28 @@ static void emitq(fb_voice_t *v, fb_voice_event_t ev, uint32_t sid) {
 }
 
 static void flush_events(fb_voice_t *v) {
-    if (!v->on_event) { v->pending_count = 0; return; }
-    while (v->pending_count > 0) {
-        fb_voice_pending_event_t ev = v->pending[0];
-        memmove(&v->pending[0], &v->pending[1],
-                (v->pending_count - 1) * sizeof(v->pending[0]));
-        v->pending_count--;
-        v->on_event(v->event_ctx, ev.event, ev.session_id);
+    /* Single-owner dispatch: snapshot pending events under the lock,
+     * then deliver them WITHOUT holding the lock and without touching
+     * shared state afterwards. A callback may re-enter the API; those
+     * calls append fresh events and flush them in their own call. No
+     * memmove on shared storage runs outside the lock. */
+    fb_voice_pending_event_t snap[FB_VOICE_PENDING_EVENTS];
+    size_t n = 0;
+    fb_voice_event_cb cb = NULL;
+    void *ctx = NULL;
+    VOICE_LOCK(v);
+    cb = v->on_event;
+    ctx = v->event_ctx;
+    n = v->pending_count;
+    if (n > FB_VOICE_PENDING_EVENTS) n = FB_VOICE_PENDING_EVENTS;
+    memcpy(snap, v->pending, n * sizeof(snap[0]));
+    v->pending_count = 0;
+    unlock_voice(v);
+    if (cb) {
+        for (size_t i = 0; i < n; i++) cb(ctx, snap[i].event, snap[i].session_id);
     }
 }
 
-#define VOICE_LOCK(v) lock_voice(v)
-#define VOICE_UNLOCK_FLUSH(v) do { unlock_voice(v); flush_events(v); } while (0)
 
 /* Strict session check: session_id 0 is accepted ONLY by the PTT entry
  * point that auto-assigns (dialogue with the local user). Every
@@ -61,12 +74,46 @@ static bool session_ok(const fb_voice_t *v, uint32_t sid) {
     return sid != 0 && sid == v->session_id;
 }
 
+
+static void retire_session_id(fb_voice_t *v, uint32_t sid) {
+    if (sid == 0) return;
+    v->last_session_id = sid;
+    if (sid > v->highest_session_id) v->highest_session_id = sid;
+    v->retired_ids[v->retired_head] = sid;
+    v->retired_head = (v->retired_head + 1) % FB_VOICE_RETIRED_IDS;
+    if (v->retired_count < FB_VOICE_RETIRED_IDS) v->retired_count++;
+}
+
+static bool session_id_retired(const fb_voice_t *v, uint32_t sid) {
+    if (sid == 0) return true;
+    /* Watermark: ids are issued monotonically by the auto source, and
+     * caller-chosen ids advance the watermark, so anything at or below
+     * the highest issued id can never be safely reissued. Caller-chosen
+     * ids ABOVE the watermark are the only fresh ones. */
+    if (sid <= v->highest_session_id && v->highest_session_id != 0) {
+        /* The live session is <= watermark too but handled by caller. */
+        return true;
+    }
+    for (size_t i = 0; i < v->retired_count; i++)
+        if (v->retired_ids[i] == sid) return true;
+    return sid == v->last_session_id;
+}
+
+static int pool_take_slot(fb_voice_t *v) {
+    for (size_t i = 0; i < FB_VOICE_QUEUE_FRAMES; i++)
+        if (!v->pool_inuse[i]) { v->pool_inuse[i] = true; return (int)i; }
+    return -1;
+}
+static void pool_release_slot(fb_voice_t *v, size_t slot) {
+    if (slot < FB_VOICE_QUEUE_FRAMES) v->pool_inuse[slot] = false;
+}
+
 static void free_queued(fb_voice_t *v) {
     for (size_t i = 0; i < v->q_count; i++) {
         size_t idx = (v->q_head + i) % FB_VOICE_QUEUE_FRAMES;
-        free((void *)v->queue[idx].samples);
-        v->queue[idx].samples = NULL;
-        v->queue[idx].count = 0;
+        if (v->queue[idx].pooled) pool_release_slot(v, v->queue[idx].pool_slot);
+        else free((void *)v->queue[idx].samples); /* legacy heap frames */
+        memset(&v->queue[idx], 0, sizeof(v->queue[idx]));
     }
     v->q_head = 0;
     v->q_count = 0;
@@ -74,7 +121,7 @@ static void free_queued(fb_voice_t *v) {
 }
 
 static void clear_turn(fb_voice_t *v) {
-    if (v->session_id != 0) v->last_session_id = v->session_id;
+    retire_session_id(v, v->session_id);
     v->session_id = 0;
     v->capturing = false;
     v->submitted = false;
@@ -116,18 +163,28 @@ void fb_voice_set_lock_callbacks(fb_voice_t *voice, fb_voice_lock_fn lock_cb,
 
 void fb_voice_frame_dispose(fb_voice_frame_t *frame) {
     if (!frame) return;
-    free((void *)frame->samples);
+    if (frame->pooled && frame->pool_owner) {
+        fb_voice_t *v = (fb_voice_t *)frame->pool_owner;
+        VOICE_LOCK(v);
+        pool_release_slot(v, frame->pool_slot);
+        VOICE_UNLOCK_FLUSH(v);
+    } else if (!frame->pooled) {
+        free((void *)frame->samples); /* legacy heap-owned frame */
+    }
     memset(frame, 0, sizeof(*frame));
 }
 
 /* Issue the next auto session id. Never wraps to 0 and never reuses an
  * id: at UINT32_MAX the space is exhausted and PTT is refused. */
 static fb_voice_result_t assign_auto_session(fb_voice_t *v, uint32_t *out) {
-    if (v->next_session_id == 0 || v->next_session_id == v->last_session_id)
+    uint32_t cand = v->next_session_id;
+    if (cand == 0) return FB_VOICE_ERR_SESSION_EXHAUSTED;
+    if (cand <= v->highest_session_id) cand = v->highest_session_id + 1u;
+    if (cand == 0 || session_id_retired(v, cand))
         return FB_VOICE_ERR_SESSION_EXHAUSTED;
-    *out = v->next_session_id;
-    v->next_session_id =
-        (v->next_session_id == UINT32_MAX) ? 0u : v->next_session_id + 1u;
+    *out = cand;
+    v->next_session_id = (cand == UINT32_MAX) ? 0u : cand + 1u;
+    if (cand > v->highest_session_id) v->highest_session_id = cand;
     return FB_VOICE_OK;
 }
 
@@ -149,13 +206,16 @@ fb_voice_result_t fb_voice_ptt_begin(fb_voice_t *voice, uint32_t session_id) {
         if (sid == 0) {
             rc = assign_auto_session(voice, &sid);
         } else {
-            if (sid == voice->last_session_id || sid == voice->session_id) {
-                rc = FB_VOICE_ERR_STALE_SESSION; /* reuse forbidden */
-            } else if (voice->next_session_id != 0 &&
-                       sid >= voice->next_session_id) {
-                /* Keep auto ids ahead of caller-chosen ids. */
-                voice->next_session_id =
-                    (sid == UINT32_MAX) ? 0u : sid + 1u;
+            if (session_id_retired(voice, sid) || sid == voice->session_id) {
+                rc = FB_VOICE_ERR_STALE_SESSION; /* reuse of ANY retired id forbidden */
+            } else {
+                /* Fresh caller id above the watermark: advance auto space. */
+                if (sid > voice->highest_session_id)
+                    voice->highest_session_id = sid;
+                if (voice->next_session_id != 0 &&
+                    sid >= voice->next_session_id)
+                    voice->next_session_id =
+                        (sid == UINT32_MAX) ? 0u : sid + 1u;
             }
         }
         if (rc == FB_VOICE_OK) {
@@ -263,34 +323,68 @@ fb_voice_result_t fb_voice_feed_pcm(fb_voice_t *voice, uint32_t session_id,
         voice->frames_dropped++;
         rc = FB_VOICE_ERR_QUEUE_FULL; /* backpressure: drop + count */
     } else {
-        /* Copy: caller's scratch buffer may be reused immediately. */
-        int16_t *copy = (int16_t *)malloc(count * sizeof(*copy));
-        if (!copy) {
-            rc = FB_VOICE_ERR_NOMEM;
-        } else {
-            memcpy(copy, samples, count * sizeof(*copy));
+        /* Copy into preallocated pool slots (chunked); the caller's
+         * scratch buffer may be reused immediately. No heap traffic. */
+        {
             float peak = 0.0f;
             for (size_t i = 0; i < count; i++) {
-                float a = fabsf((float)copy[i]) / 32768.0f;
+                float a = fabsf((float)samples[i]) / 32768.0f;
                 if (a > peak) peak = a;
             }
-            size_t tail =
-                (voice->q_head + voice->q_count) % FB_VOICE_QUEUE_FRAMES;
-            voice->queue[tail] = (fb_voice_frame_t){
-                .samples = copy, .count = count,
-                .seq = voice->next_frame_seq++};
-            voice->q_count++;
-            voice->queued_samples += count;
-            if (voice->queued_samples > (size_t)voice->queue_peak_samples)
-                voice->queue_peak_samples =
-                    (uint32_t)voice->queued_samples;
-            voice->frames_fed++;
-            voice->samples_captured += count;
-            voice->level =
-                peak > voice->level * 0.85f ? peak : voice->level * 0.85f;
-            if (peak > voice->peak_level) voice->peak_level = peak;
-            emitq(voice, FB_VOICE_EVENT_FRAME_QUEUED, session_id);
-            rc = FB_VOICE_OK;
+            size_t need_slots =
+                (count + FB_VOICE_POOL_FRAME_SAMPLES - 1) /
+                FB_VOICE_POOL_FRAME_SAMPLES;
+            /* Preflight: enough free slots AND queue room, else drop. */
+            size_t free_slots = 0;
+            for (size_t i = 0; i < FB_VOICE_QUEUE_FRAMES; i++)
+                if (!voice->pool_inuse[i]) free_slots++;
+            if (free_slots < need_slots ||
+                voice->q_count + need_slots > FB_VOICE_QUEUE_FRAMES) {
+                voice->frames_dropped++;
+                rc = FB_VOICE_ERR_QUEUE_FULL;
+            } else {
+                size_t done = 0;
+                bool oom = false;
+                while (done < count) {
+                    size_t chunk = count - done;
+                    if (chunk > FB_VOICE_POOL_FRAME_SAMPLES)
+                        chunk = FB_VOICE_POOL_FRAME_SAMPLES;
+                    int slot = pool_take_slot(voice);
+                    if (slot < 0) { oom = true; break; }
+                    memcpy(voice->pool[slot], samples + done,
+                           chunk * sizeof(int16_t));
+                    size_t tail = (voice->q_head + voice->q_count) %
+                                  FB_VOICE_QUEUE_FRAMES;
+                    fb_voice_frame_t fr;
+                    memset(&fr, 0, sizeof(fr));
+                    fr.samples = voice->pool[slot];
+                    fr.count = chunk;
+                    fr.seq = voice->next_frame_seq++;
+                    fr.pool_slot = (size_t)slot;
+                    fr.pool_owner = voice;
+                    fr.pooled = true;
+                    voice->queue[tail] = fr;
+                    voice->q_count++;
+                    voice->queued_samples += chunk;
+                    done += chunk;
+                }
+                if (oom) {
+                    rc = FB_VOICE_ERR_NOMEM; /* unreachable after preflight */
+                } else {
+                    if (voice->queued_samples >
+                        (size_t)voice->queue_peak_samples)
+                        voice->queue_peak_samples =
+                            (uint32_t)voice->queued_samples;
+                    voice->frames_fed++;
+                    voice->samples_captured += count;
+                    voice->level = peak > voice->level * 0.85f
+                                       ? peak
+                                       : voice->level * 0.85f;
+                    if (peak > voice->peak_level) voice->peak_level = peak;
+                    emitq(voice, FB_VOICE_EVENT_FRAME_QUEUED, session_id);
+                    rc = FB_VOICE_OK;
+                }
+            }
         }
     }
     VOICE_UNLOCK_FLUSH(voice);
@@ -303,8 +397,7 @@ bool fb_voice_pop_frame(fb_voice_t *voice, fb_voice_frame_t *out) {
     bool ok = false;
     if (voice->q_count > 0) {
         *out = voice->queue[voice->q_head];
-        voice->queue[voice->q_head].samples = NULL;
-        voice->queue[voice->q_head].count = 0;
+        memset(&voice->queue[voice->q_head], 0, sizeof(voice->queue[0]));
         voice->q_head = (voice->q_head + 1) % FB_VOICE_QUEUE_FRAMES;
         voice->q_count--;
         voice->queued_samples -= out->count;
@@ -371,7 +464,9 @@ fb_voice_result_t fb_voice_playback_completed(fb_voice_t *voice, uint32_t sid) {
     if (!voice) return FB_VOICE_ERR_INVALID;
     VOICE_LOCK(voice);
     fb_voice_result_t rc;
-    if (voice->state != FB_VOICE_SPEAKING) {
+    if (voice->state != FB_VOICE_SPEAKING || !voice->playing) {
+        /* Response audio merely buffered != playback. Completion is an
+         * acknowledgement from the audio task AFTER real playback. */
         rc = FB_VOICE_ERR_WRONG_STATE;
     } else if (!session_ok(voice, sid)) {
         rc = FB_VOICE_ERR_STALE_SESSION;

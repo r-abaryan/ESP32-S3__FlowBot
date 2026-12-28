@@ -36,6 +36,9 @@ extern "C" {
 #define FB_CLIENT_TOKEN_MAX 160
 #define FB_CLIENT_ID_MAX 96
 #define FB_CLIENT_TEXT_MAX 512
+#define FB_CLIENT_APPROVAL_HISTORY 8 /* decided approval ids (idempotency) */
+#define FB_VOICE_RESPONSE_MAX_SAMPLES 16000 /* 1 s @16 kHz response staging bound */
+#define FB_CLIENT_AUDIO_B64_MAX 44000 /* base64 cap for one response_audio frame */
 
 typedef enum {
     FB_CLIENT_OK = 0,
@@ -75,11 +78,25 @@ typedef enum {
     FB_CLIENT_EV_APPROVAL_DECIDED,
     FB_CLIENT_EV_ERROR,
     FB_CLIENT_EV_VOICE_READY,
+    FB_CLIENT_EV_VOICE_RESPONSE_AUDIO, /* decoded PCM ready to buffer/play */
 } fb_client_event_kind_t;
+
+/* Decoded response-audio payload carried by EV_VOICE_RESPONSE_AUDIO.
+ * The callback receives a borrowed view valid only during the callback;
+ * the application must copy it into its playback pool if it needs it
+ * beyond the callback (app controller does). */
+typedef struct {
+    int16_t *pcm;        /* borrowed decoded samples */
+    size_t count;        /* samples */
+    uint32_t sample_rate_hz;
+    uint8_t channels;
+} fb_client_audio_view_t;
 
 typedef struct {
     fb_client_event_kind_t kind;
     fb_state_t state;                     /* agent.state */
+    char session_id[FB_CLIENT_ID_MAX];    /* voice session scope (validated) */
+    fb_client_audio_view_t audio;         /* voice.response_audio only */
     char text[FB_CLIENT_TEXT_MAX];        /* transcript / agent text */
     char id[FB_CLIENT_ID_MAX];            /* notification/approval id */
     char title[128];                      /* notification title */
@@ -107,6 +124,18 @@ typedef struct {
     void *event_ctx;
     /* reconnect backoff state */
     uint32_t backoff_attempt;
+    uint32_t backoff_seed; /* device-specific jitter seed (set at init) */
+    /* Approval idempotency: ids already decided from THIS client are
+     * never sent twice. Ring of the last FB_CLIENT_APPROVAL_HISTORY. */
+    char decided_ids[FB_CLIENT_APPROVAL_HISTORY][FB_CLIENT_ID_MAX];
+    size_t decided_head;
+    uint32_t stale_events_dropped; /* inbound msgs rejected: session/version */
+    /* Optional strict-session hook state: when enforce_sessions is true,
+     * voice-scoped messages must carry the bound backend_session. When
+     * false (legacy/offline tests), sessionless messages pass. The app
+     * controller enables this at bind time. */
+    bool enforce_sessions;
+    uint32_t persist_failures;     /* creds_store reported failures */
 } fb_client_t;
 
 void fb_client_init(fb_client_t *c, const char *base_url,
@@ -164,14 +193,22 @@ fb_client_result_t fb_client_handle_ws_message(fb_client_t *c,
                                                const char *json);
 
 /* Reconnect backoff: pure, attempt-driven. Delay doubles from 500 ms
- * to a 30 s cap with deterministic jitter from attempt+counter. */
+ * to a 30 s cap with device-specific jitter (seed from fb_client_init's
+ * device id hash unless fb_client_set_backoff_seed is called). */
 uint32_t fb_client_backoff_delay_ms(const fb_client_t *c);
+void fb_client_set_backoff_seed(fb_client_t *c, uint32_t seed);
+/* True if this approval id was already decided from this client. */
+bool fb_client_approval_already_decided(const fb_client_t *c,
+                                        const char *approval_id);
 void fb_client_backoff_reset(fb_client_t *c);
 void fb_client_backoff_advance(fb_client_t *c);
 
 /* Base64 (standard alphabet, padded) — exposed for tests/tools. */
 bool fb_b64_encode(const uint8_t *in, size_t len, char *out,
                    size_t out_cap);
+/* Strict base64 decode (bounded): false on bad alphabet/padding/size. */
+bool fb_b64_decode(const char *in, uint8_t *out, size_t out_cap,
+                   size_t *out_len);
 
 #ifdef __cplusplus
 }

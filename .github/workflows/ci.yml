@@ -50,20 +50,22 @@ jobs:
           LVGL_SRC="$(find third_party/lvgl-src/src -name '*.c')"
           # LVGL-free core suites (the shared core never requires LVGL).
           CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude"
-          gcc $CFLAGS tests/test_face.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_face -lm
-          gcc $CFLAGS tests/test_voice.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_voice -lm
-          gcc $CFLAGS tests/test_hal.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_hal -lm
-          gcc $CFLAGS tests/test_protocol.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_proto -lm
-          gcc $CFLAGS tests/test_edge.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_edge -lm
+          gcc $CFLAGS tests/test_face.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_face -lm
+          gcc $CFLAGS tests/test_voice.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_voice -lm
+          gcc $CFLAGS tests/test_hal.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_hal -lm
+          gcc $CFLAGS tests/test_protocol.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_proto -lm
+          gcc $CFLAGS tests/test_edge.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_edge -lm
           gcc $CFLAGS tests/test_provisioning.c src/provisioning.c -o build-san/t_prov -lm
-          gcc $CFLAGS tests/test_lvgl_paint.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_paint -lm
+          gcc $CFLAGS tests/test_lvgl_paint.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_paint -lm
           # The REAL LVGL-gated view compiled with FB_HAVE_LVGL against the
           # pinned sources (descriptor lifetime, dirty invalidation).
-          gcc $CFLAGS -DFB_HAVE_LVGL -DLV_CONF_INCLUDE_SIMPLE $LVGL_INC tests/test_lvgl_view.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c $LVGL_SRC -o build-san/t_view -lm
+          gcc $CFLAGS -DFB_HAVE_LVGL -DLV_CONF_INCLUDE_SIMPLE $LVGL_INC tests/test_lvgl_view.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c $LVGL_SRC -o build-san/t_view -lm
           # SDL adapter under sanitizers too (dummy video driver; strict
           # presentation path: update/copy failures would fail here).
-          gcc $CFLAGS -Isimulator -DFB_SIM_HAVE_SDL $(pkg-config --cflags sdl2) tests/test_sdl_adapter.c simulator/sdl_adapter.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c -o build-san/t_sdl -lm $(pkg-config --libs sdl2)
-          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view && SDL_VIDEODRIVER=dummy ./build-san/t_sdl && ./build-san/t_prov
+          gcc $CFLAGS -Isimulator -DFB_SIM_HAVE_SDL $(pkg-config --cflags sdl2) tests/test_sdl_adapter.c simulator/sdl_adapter.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_sdl -lm $(pkg-config --libs sdl2)
+          gcc $CFLAGS tests/test_json_client.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_jc -lm
+          gcc $CFLAGS tests/test_app.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_app -lm
+          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view && SDL_VIDEODRIVER=dummy ./build-san/t_sdl && ./build-san/t_prov && ./build-san/t_jc && ./build-san/t_app
           python3 tests/test_mock_backend.py
           python3 tests/test_protocol_contract.py
           python3 tests/test_fault_injection.py

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "flowbot/protocol.h"
+#include "flowbot/json_min.h"
 
 #define FB_CLIENT_RESP_MAX 4096
 
@@ -24,26 +25,10 @@ static void wipe(char *s, size_t cap) {
 
 /* --- minimal JSON helpers (fixed schema field sets; no allocation) --- */
 
-/* Find "key" then ':' then the string/integer value. Returns false if
- * absent/mistyped. Handles standard escapes in string values. */
-static bool json_get_string(const char *json, const char *key, char *out,
+/* Strict field extraction via the bounded parser (no substring match). */
+static bool json_get_string(const char *json, const char *path, char *out,
                             size_t cap) {
-    if (!json || !key || !out || cap == 0) return false;
-    char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(json, pat);
-    if (!p) return false;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == ':') p++;
-    if (*p != '"') return false;
-    p++;
-    size_t n = 0;
-    while (*p && *p != '"' && n + 1 < cap) {
-        if (*p == '\\' && p[1]) p++;
-        out[n++] = *p++;
-    }
-    out[n] = '\0';
-    return *p == '"';
+    return fb_json_get(json, path, out, cap);
 }
 
 static bool json_escape(const char *in, char *out, size_t cap) {
@@ -100,6 +85,53 @@ bool fb_b64_encode(const uint8_t *in, size_t len, char *out, size_t out_cap) {
     return true;
 }
 
+
+bool fb_b64_decode(const char *in, uint8_t *out, size_t out_cap,
+                   size_t *out_len) {
+    if (!in || (!out && out_cap) ) return false;
+    size_t n = strlen(in);
+    if (n % 4 != 0) return false;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 4) {
+        uint32_t v = 0; int pad = 0;
+        for (int k = 0; k < 4; k++) {
+            char ch = in[i + k]; uint32_t d = 0;
+            if (ch >= 'A' && ch <= 'Z') d = ch - 'A';
+            else if (ch >= 'a' && ch <= 'z') d = ch - 'a' + 26;
+            else if (ch >= '0' && ch <= '9') d = ch - '0' + 52;
+            else if (ch == '+') d = 62;
+            else if (ch == '/') d = 63;
+            else if (ch == '=') { d = 0; pad++; if (k < 2) return false; }
+            else return false;
+            v = (v << 6) | d;
+        }
+        if (pad > 2) return false;
+        if (i + 4 < n && pad) return false; /* padding only in final group */
+        uint8_t bytes[3] = {(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+        size_t take = 3 - (size_t)pad;
+        if (o + take > out_cap) return false;
+        if (out) memcpy(out + o, bytes, take);
+        o += take;
+    }
+    if (out_len) *out_len = o;
+    return true;
+}
+
+bool fb_client_approval_already_decided(const fb_client_t *c,
+                                        const char *approval_id) {
+    if (!c || !approval_id || !approval_id[0]) return false;
+    for (size_t i = 0; i < FB_CLIENT_APPROVAL_HISTORY; i++)
+        if (c->decided_ids[i][0] && strcmp(c->decided_ids[i], approval_id) == 0)
+            return true;
+    return false;
+}
+
+static void remember_decision(fb_client_t *c, const char *approval_id) {
+    if (!c || !approval_id || !approval_id[0]) return;
+    copy_str(c->decided_ids[c->decided_head], FB_CLIENT_ID_MAX, approval_id);
+    c->decided_head = (c->decided_head + 1) % FB_CLIENT_APPROVAL_HISTORY;
+}
+
 /* --- core --- */
 
 void fb_client_init(fb_client_t *c, const char *base_url,
@@ -114,12 +146,25 @@ void fb_client_init(fb_client_t *c, const char *base_url,
     if (transport) c->transport = *transport;
     c->on_event = on_event;
     c->event_ctx = event_ctx;
+    uint32_t h = 2166136261u;
+    for (const char *q = c->base_url; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+    c->backoff_seed = h ? h : 1u;
+}
+
+void fb_client_set_backoff_seed(fb_client_t *c, uint32_t seed) {
+    if (c) c->backoff_seed = seed ? seed : 1u;
 }
 
 static void persist(fb_client_t *c, bool save) {
-    if (c->transport.creds_store)
-        c->transport.creds_store(c->transport.ctx, c->device_id,
-                                 c->access_token, c->refresh_token, save);
+    if (c->transport.creds_store) {
+        /* A store that reports failure must not be treated as saved:
+         * count it so boot recovery can detect unverified persistence.
+         * (Tokens stay usable in RAM; surface via persist_failures.) */
+        bool ok = c->transport.creds_store(c->transport.ctx, c->device_id,
+                                           c->access_token, c->refresh_token,
+                                           save);
+        if (!ok) c->persist_failures++;
+    }
 }
 
 void fb_client_clear_credentials(fb_client_t *c) {
@@ -141,6 +186,9 @@ bool fb_client_restore_credentials(fb_client_t *c, const char *device_id,
     copy_str(c->refresh_token, sizeof(c->refresh_token), refresh_token);
     c->paired = device_id[0] && access_token[0];
     fb_client_backoff_reset(c);
+    { uint32_t h = c->backoff_seed ? c->backoff_seed : 2166136261u;
+      for (const char *q = c->device_id; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+      c->backoff_seed = h ? h : 1u; }
     return c->paired;
 }
 
@@ -339,11 +387,21 @@ fb_client_result_t fb_client_decide_approval_http(fb_client_t *c,
                                                   const char *aid,
                                                   const char *decision) {
     if (!c || !aid || !decision) return FB_CLIENT_ERR_INVALID;
+    if (strcmp(decision, "approve") != 0 && strcmp(decision, "deny") != 0)
+        return FB_CLIENT_ERR_INVALID;
+    if (fb_client_approval_already_decided(c, aid)) return FB_CLIENT_OK; /* idempotent no-op */
     char path[256], body[128], resp[1024];
     snprintf(path, sizeof(path), "/api/v1/devices/%s/approvals/%s/decision",
              c->device_id, aid);
     snprintf(body, sizeof(body), "{\"decision\":\"%s\"}", decision);
-    return authed(c, "POST", path, body, resp, sizeof(resp));
+    fb_client_result_t r = authed(c, "POST", path, body, resp, sizeof(resp));
+    /* Remember only a confirmed decision (2xx, or 409 already-decided
+     * == server holds the same terminal state). Never on transport error. */
+    if (r == FB_CLIENT_OK || c->last_http_status == 409) {
+        remember_decision(c, aid);
+        return FB_CLIENT_OK;
+    }
+    return r;
 }
 
 fb_client_result_t fb_client_create_voice_session(fb_client_t *c,
@@ -389,6 +447,7 @@ fb_client_result_t fb_client_voice_feed_audio(fb_client_t *c,
                                               const int16_t *pcm,
                                               size_t count) {
     if (!c || (!pcm && count)) return FB_CLIENT_ERR_INVALID;
+    if (!c->backend_session[0]) return FB_CLIENT_ERR_INVALID;
     size_t bytes = count * 2;
     size_t b64cap = ((bytes + 2) / 3) * 4 + 1;
     char *b64 = (char *)malloc(b64cap);
@@ -423,12 +482,17 @@ fb_client_result_t fb_client_approval_decision_ws(fb_client_t *c,
                                                   const char *aid,
                                                   const char *decision) {
     if (!c || !aid || !decision) return FB_CLIENT_ERR_INVALID;
+    if (strcmp(decision, "approve") != 0 && strcmp(decision, "deny") != 0)
+        return FB_CLIENT_ERR_INVALID;
+    if (fb_client_approval_already_decided(c, aid)) return FB_CLIENT_OK; /* never duplicate */
     char msg[320];
     snprintf(msg, sizeof(msg),
              "{\"v\":1,\"type\":\"approval.decision\","
              "\"approval_id\":\"%s\",\"decision\":\"%s\"}",
              aid, decision);
-    return ws_send(c, msg);
+    fb_client_result_t r = ws_send(c, msg);
+    if (r == FB_CLIENT_OK) remember_decision(c, aid);
+    return r;
 }
 
 uint32_t fb_client_backoff_delay_ms(const fb_client_t *c) {
@@ -437,7 +501,7 @@ uint32_t fb_client_backoff_delay_ms(const fb_client_t *c) {
     uint32_t base = 500u << shift;
     if (base > 30000u) base = 30000u;
     uint32_t jitter =
-        ((c->backoff_attempt + 1u) * 2654435761u >> 16) % 250u;
+        ((c->backoff_seed ^ ((c->backoff_attempt + 1u) * 2654435761u)) >> 16) % 250u;
     uint32_t d = base + jitter;
     return d > 30000u ? 30000u : d;
 }
@@ -459,12 +523,49 @@ fb_client_result_t fb_client_handle_ws_message(fb_client_t *c,
     if (!c || !json) return FB_CLIENT_ERR_INVALID;
     fb_client_event_t ev;
     memset(&ev, 0, sizeof(ev));
+    /* Strict bounded parse: malformed JSON, trailing garbage, duplicate
+     * keys or an unsupported version never reach the application. */
+    if (!fb_json_validate(json)) {
+        copy_str(ev.code, sizeof(ev.code), "bad_json");
+        ev.kind = FB_CLIENT_EV_ERROR;
+        emit(c, &ev);
+        return FB_CLIENT_ERR_PARSE;
+    }
+    char ver[16];
+    if (fb_json_get(json, "v", ver, sizeof(ver)) && strcmp(ver, "1") != 0) {
+        copy_str(ev.code, sizeof(ev.code), "unsupported_version");
+        ev.kind = FB_CLIENT_EV_ERROR;
+        c->stale_events_dropped++;
+        emit(c, &ev);
+        return FB_CLIENT_ERR_PARSE;
+    }
     char type[64];
     if (!json_get_string(json, "type", type, sizeof(type))) {
         copy_str(ev.code, sizeof(ev.code), "bad_json");
         ev.kind = FB_CLIENT_EV_ERROR;
         emit(c, &ev);
         return FB_CLIENT_ERR_PARSE;
+    }
+    /* Session scoping: any message carrying session_id must match the
+     * live backend session (when one is bound). Agent/state/transcript/
+     * response events without a session are accepted only when no
+     * session is bound (proactive announcements); with a bound session
+     * they must match when present, and voice-scoped types must carry it. */
+    bool has_sid = json_get_string(json, "session_id", ev.session_id,
+                                   sizeof(ev.session_id));
+    bool voice_scoped =
+        strcmp(type, "voice.transcript") == 0 ||
+        strcmp(type, "voice.ready") == 0 ||
+        strcmp(type, "voice.response_audio") == 0 ||
+        strcmp(type, "agent.state") == 0;
+    if (voice_scoped && c->enforce_sessions && c->backend_session[0]) {
+        if (!has_sid || strcmp(ev.session_id, c->backend_session) != 0) {
+            c->stale_events_dropped++;
+            copy_str(ev.code, sizeof(ev.code), "stale_session");
+            ev.kind = FB_CLIENT_EV_ERROR;
+            emit(c, &ev);
+            return FB_CLIENT_OK; /* dropped, documented + counted */
+        }
     }
     if (strcmp(type, "agent.state") == 0) {
         char state_name[32];
@@ -477,9 +578,8 @@ fb_client_result_t fb_client_handle_ws_message(fb_client_t *c,
         }
         ev.kind = FB_CLIENT_EV_AGENT_STATE;
         if (!fb_agent_state_from_name(state_name, &ev.state)) {
-            /* Unknown state: surface as error, never guess a face. */
             copy_str(ev.code, sizeof(ev.code), "unknown_state");
-            (void)json_get_string(json, "state", ev.text, sizeof(ev.text));
+            copy_str(ev.text, sizeof(ev.text), state_name);
             ev.kind = FB_CLIENT_EV_ERROR;
             emit(c, &ev);
             return FB_CLIENT_ERR_PARSE;
@@ -488,33 +588,107 @@ fb_client_result_t fb_client_handle_ws_message(fb_client_t *c,
     } else if (strcmp(type, "voice.transcript") == 0) {
         ev.kind = FB_CLIENT_EV_TRANSCRIPT;
         (void)json_get_string(json, "text", ev.text, sizeof(ev.text));
+        copy_str(ev.id, sizeof(ev.id), ev.session_id);
     } else if (strcmp(type, "voice.ready") == 0) {
         ev.kind = FB_CLIENT_EV_VOICE_READY;
-        (void)json_get_string(json, "session_id", ev.id, sizeof(ev.id));
+        copy_str(ev.id, sizeof(ev.id), ev.session_id);
+    } else if (strcmp(type, "voice.response_audio") == 0) {
+        /* Decode bounded base64 PCM into a caller-visible view. The
+         * staging buffer is client-owned and reused on the next such
+         * message; callbacks must copy out (app controller does). */
+        static int16_t stage[FB_VOICE_RESPONSE_MAX_SAMPLES]; /* single-owner staging; copy out in callback */
+        char fmt[24];
+        if (!json_get_string(json, "format", fmt, sizeof(fmt)) ||
+            strcmp(fmt, "pcm_s16le") != 0) {
+            copy_str(ev.code, sizeof(ev.code), "bad_audio_format");
+            ev.kind = FB_CLIENT_EV_ERROR;
+            emit(c, &ev);
+            return FB_CLIENT_ERR_PARSE;
+        }
+        char rate[16], chans[8];
+        uint32_t rate_hz = 16000;
+        if (json_get_string(json, "sample_rate_hz", rate, sizeof(rate)))
+            rate_hz = (uint32_t)strtoul(rate, NULL, 10);
+        uint32_t nch = 1;
+        if (json_get_string(json, "channels", chans, sizeof(chans)))
+            nch = (uint32_t)strtoul(chans, NULL, 10);
+        if (rate_hz == 0 || nch != 1) {
+            copy_str(ev.code, sizeof(ev.code), "bad_audio_format");
+            ev.kind = FB_CLIENT_EV_ERROR;
+            emit(c, &ev);
+            return FB_CLIENT_ERR_PARSE;
+        }
+        char *b64 = NULL;
+        /* audio_b64 lives in the message; decode in place from a copy
+         * bounded by FB_JSON_TEXT_MAX via fb_json_get. */
+        static char b64buf[FB_CLIENT_AUDIO_B64_MAX];
+        if (!json_get_string(json, "audio_b64", b64buf, sizeof(b64buf))) {
+            copy_str(ev.code, sizeof(ev.code), "audio_too_large");
+            ev.kind = FB_CLIENT_EV_ERROR;
+            emit(c, &ev);
+            return FB_CLIENT_ERR_PARSE;
+        }
+        b64 = b64buf;
+        size_t raw_len = 0;
+        if (!fb_b64_decode(b64, (uint8_t *)stage,
+                           sizeof(stage), &raw_len) ||
+            (raw_len % 2u) != 0) {
+            copy_str(ev.code, sizeof(ev.code), "bad_audio_b64");
+            ev.kind = FB_CLIENT_EV_ERROR;
+            emit(c, &ev);
+            return FB_CLIENT_ERR_PARSE;
+        }
+        ev.kind = FB_CLIENT_EV_VOICE_RESPONSE_AUDIO;
+        ev.audio.pcm = stage;
+        ev.audio.count = raw_len / 2u;
+        ev.audio.sample_rate_hz = rate_hz;
+        ev.audio.channels = 1;
+        copy_str(ev.id, sizeof(ev.id), ev.session_id);
     } else if (strcmp(type, "notification") == 0) {
         ev.kind = FB_CLIENT_EV_NOTIFICATION;
-        const char *n = strstr(json, "\"notification\"");
-        const char *scope = n ? n : json;
-        (void)json_get_string(scope, "notification_id", ev.id, sizeof(ev.id));
-        (void)json_get_string(scope, "title", ev.title, sizeof(ev.title));
-        (void)json_get_string(scope, "body", ev.text, sizeof(ev.text));
+        (void)json_get_string(json, "notification.notification_id", ev.id,
+                              sizeof(ev.id));
+        if (!ev.id[0])
+            (void)json_get_string(json, "notification_id", ev.id, sizeof(ev.id));
+        (void)json_get_string(json, "notification.title", ev.title,
+                              sizeof(ev.title));
+        (void)json_get_string(json, "notification.body", ev.text,
+                              sizeof(ev.text));
+        if (!ev.id[0]) {
+            copy_str(ev.code, sizeof(ev.code), "bad_notification");
+            ev.kind = FB_CLIENT_EV_ERROR;
+            emit(c, &ev);
+            return FB_CLIENT_ERR_PARSE;
+        }
     } else if (strcmp(type, "approval.request") == 0) {
         ev.kind = FB_CLIENT_EV_APPROVAL_REQUEST;
-        const char *a = strstr(json, "\"approval\"");
-        const char *scope = a ? a : json;
-        (void)json_get_string(scope, "approval_id", ev.id, sizeof(ev.id));
-        (void)json_get_string(scope, "summary", ev.summary, sizeof(ev.summary));
-        (void)json_get_string(scope, "risk", ev.risk, sizeof(ev.risk));
+        (void)json_get_string(json, "approval.approval_id", ev.id, sizeof(ev.id));
+        if (!ev.id[0])
+            (void)json_get_string(json, "approval_id", ev.id, sizeof(ev.id));
+        (void)json_get_string(json, "approval.summary", ev.summary,
+                              sizeof(ev.summary));
+        (void)json_get_string(json, "approval.risk", ev.risk, sizeof(ev.risk));
+        if (!ev.id[0]) {
+            copy_str(ev.code, sizeof(ev.code), "bad_approval");
+            ev.kind = FB_CLIENT_EV_ERROR;
+            emit(c, &ev);
+            return FB_CLIENT_ERR_PARSE;
+        }
     } else if (strcmp(type, "approval.decided") == 0 ||
                strcmp(type, "approval.decision_received") == 0) {
         ev.kind = FB_CLIENT_EV_APPROVAL_DECIDED;
-        const char *scope = strstr(json, "\"approval\"");
-        if (!scope) scope = json;
-        (void)json_get_string(scope, "approval_id", ev.id, sizeof(ev.id));
-        (void)json_get_string(json, "decision", ev.text, sizeof(ev.text));
+        (void)json_get_string(json, "approval.approval_id", ev.id, sizeof(ev.id));
+        if (!ev.id[0])
+            (void)json_get_string(json, "approval_id", ev.id, sizeof(ev.id));
+        (void)json_get_string(json, "approval.decision", ev.text, sizeof(ev.text));
+        if (!ev.text[0])
+            (void)json_get_string(json, "decision", ev.text, sizeof(ev.text));
     } else if (strcmp(type, "error") == 0) {
         ev.kind = FB_CLIENT_EV_ERROR;
         (void)json_get_string(json, "code", ev.code, sizeof(ev.code));
+        if (!ev.code[0]) copy_str(ev.code, sizeof(ev.code), "error");
+    } else if (strcmp(type, "pong") == 0) {
+        return FB_CLIENT_OK; /* heartbeat ack: no app event */
     } else {
         ev.kind = FB_CLIENT_EV_ERROR;
         copy_str(ev.code, sizeof(ev.code), "unknown_type");
@@ -525,3 +699,4 @@ fb_client_result_t fb_client_handle_ws_message(fb_client_t *c,
     emit(c, &ev);
     return FB_CLIENT_OK;
 }
+

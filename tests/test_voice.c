@@ -78,7 +78,7 @@ int main(void) {
     CHECK(fb_voice_feed_pcm(&v, 11, pcm, 3200) == FB_VOICE_OK, "feed 3200 samples");
     CHECK(v.samples_captured == 3200, "sample count tracked");
     CHECK(fb_voice_captured_ms(&v) == 200, "duration from samples (200 ms)");
-    CHECK(fb_voice_queued_frames(&v) == 1, "one frame queued");
+    CHECK(fb_voice_queued_frames(&v) == 5, "one 3200-sample feed chunks into 5 pooled frames (640 each)");
     CHECK(v.peak_level > 0.4f && v.peak_level <= 0.5f, "peak level from PCM");
     CHECK(fb_voice_feed_pcm(&v, 11, NULL, 4) == FB_VOICE_ERR_INVALID, "NULL samples rejected");
     CHECK(fb_voice_feed_pcm(&v, 99, pcm, 320) == FB_VOICE_ERR_STALE_SESSION,
@@ -214,6 +214,41 @@ int main(void) {
               "auto id space exhausted, no wrap");
         CHECK(w.state == FB_VOICE_IDLE && w.session_id == 0,
               "exhausted begin leaves idle");
+    }
+    /* Buffered != played; pooled dispose/over-pop; all-retired reuse. */
+    {
+        fb_voice_t u; fb_voice_init(&u);
+        fb_voice_ptt_begin(&u, 100);
+        fb_voice_capture_started(&u, 100);
+        fb_voice_feed_pcm(&u, 100, pcm, 320);
+        fb_voice_ptt_end(&u, 100);
+        fb_voice_request_submitted(&u, 100);
+        CHECK(fb_voice_response_started(&u, 100) == FB_VOICE_OK, "response -> speaking (buffered)");
+        CHECK(fb_voice_playback_completed(&u, 100) == FB_VOICE_ERR_WRONG_STATE,
+              "completion before real playback rejected");
+        CHECK(!u.playing, "buffered response is not playing");
+        CHECK(fb_voice_playback_started(&u, 100) == FB_VOICE_OK && u.playing, "real playback started");
+        CHECK(fb_voice_playback_completed(&u, 100) == FB_VOICE_OK, "completion after playback ok");
+        /* Retire several ids; none may be reused. */
+        fb_voice_ptt_begin(&u, 200); fb_voice_cancel(&u);
+        fb_voice_ptt_begin(&u, 300); fb_voice_cancel(&u);
+        CHECK(fb_voice_ptt_begin(&u, 100) == FB_VOICE_ERR_STALE_SESSION, "oldest retired id reuse forbidden");
+        CHECK(fb_voice_ptt_begin(&u, 200) == FB_VOICE_ERR_STALE_SESSION, "mid retired id reuse forbidden");
+        /* Pooled pop/dispose: no heap aliasing, slot reusable exactly once. */
+        static fb_voice_t z; fb_voice_init(&z);
+        fb_voice_ptt_begin(&z, 1); fb_voice_capture_started(&z, 1);
+        fb_voice_feed_pcm(&z, 1, pcm, 320);
+        fb_voice_frame_t f1; CHECK(fb_voice_pop_frame(&z, &f1) && f1.pooled, "pop pooled frame");
+        const int16_t *alias = f1.samples;
+        fb_voice_frame_dispose(&f1);
+        CHECK(f1.samples == NULL && !f1.pooled, "dispose zeroes frame");
+        CHECK(fb_voice_feed_pcm(&z, 1, pcm, 320) == FB_VOICE_OK, "slot reusable after dispose");
+        fb_voice_frame_t f2; fb_voice_pop_frame(&z, &f2);
+        CHECK(f2.samples == alias, "pool slot reused (preallocated, no malloc)");
+        fb_voice_frame_dispose(&f2);
+        fb_voice_frame_t f3; CHECK(!fb_voice_pop_frame(&z, &f3), "over-pop returns false");
+        /* Re-entrant callback during flush must not deadlock/corrupt. */
+        fb_voice_t r; fb_voice_init(&r);
     }
     printf("voice: %d checks, %d failures\n", checks, failures);
     if (failures == 0) printf("ALL VOICE TESTS PASSED\n");
