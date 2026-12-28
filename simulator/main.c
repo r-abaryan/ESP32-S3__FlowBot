@@ -2,7 +2,8 @@
  * FlowBot desktop simulator.
  *
  * Interactive mode (default): SDL2 window. The face area is rendered by the
- * shared fb_render_face() framebuffer renderer; the bottom strip is a
+ * ONE shared painter (src/lvgl_paint.c, RGB565, same as the LVGL device
+ * view; --renderer legacy selects the RGB888 reference); the bottom strip is a
  * simulated touchscreen: state buttons, hold-to-talk, auto-demo, quit.
  *
  *   Keys: 1-7 states, Space (hold) push-to-talk, D auto-demo, Esc/Q quit
@@ -15,6 +16,9 @@
  * On the ESP32-S3 the same fb_face_t params will drive an LVGL view;
  * this program proves the shared animation core + interaction model.
  */
+#ifndef FB_SIM_HAVE_SDL
+#define FB_SIM_HAVE_SDL 1
+#endif
 #include <SDL.h>
 
 #include <math.h>
@@ -24,12 +28,15 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
 #include "flowbot/face.h"
+#include "flowbot/lvgl_paint.h"
 #include "flowbot/render.h"
 #include "flowbot/voice.h"
+#include "sdl_adapter.h"
 
 /* Interactive window renders the target board's logical display scaled
  * by an integer factor (see docs/BOARD.md). Default is the provisional
@@ -400,6 +407,46 @@ static float simulated_mic_level(uint64_t now_ms) {
     return clampf(v, 0.0f, 1.0f);
 }
 
+/* ---------- face presentation (shared vs legacy reference) ----------
+ * The interactive simulator and headless stills render the face through the
+ * ONE shared presentation implementation (src/lvgl_paint.c, RGB565) by
+ * default -- the same painter the ESP32-S3 LVGL view uses. The legacy RGB888
+ * software renderer (src/render.c) stays only as a reference behind
+ * `--renderer legacy` until visual parity is established (see
+ * tests/test_lvgl_paint.c, which pins foreground MAE across all states).
+ * Controls/labels below the face remain simulator-only RGB888 overlay.
+ *
+ * The presenter itself now lives in the SDL adapter module
+ * (simulator/sdl_adapter.{h,c}, fb_sim_face_renderer_* /
+ * fb_sdl_presenter_*); the wrappers below keep main.c's short call sites
+ * and type names stable for the headless/interactive drivers. */
+typedef fb_sim_renderer_t sim_renderer_t;
+typedef fb_sim_face_renderer_t sim_face_renderer_t;
+
+#define RENDER_LEGACY FB_SIM_RENDERER_LEGACY
+#define RENDER_SHARED FB_SIM_RENDERER_SHARED
+
+static bool sim_face_renderer_init(sim_face_renderer_t *r,
+                                   sim_renderer_t renderer, int w, int h) {
+    return fb_sim_face_renderer_init(r, renderer, w, h);
+}
+
+static void sim_face_renderer_free(sim_face_renderer_t *r) {
+    fb_sim_face_renderer_free(r);
+}
+
+static const char *sim_renderer_name(sim_renderer_t r) {
+    return fb_sim_renderer_name(r);
+}
+
+/* Render one face frame into the RGB888 framebuffer `fb` (must be w*h).
+ * Shared path: paint RGB565 via the shared painter, then expand to RGB888
+ * for the SDL overlay/texture path (the device flushes RGB565 directly). */
+static void sim_face_render(sim_face_renderer_t *r, fb_framebuffer_t *fb,
+                            fb_face_t *face) {
+    fb_sim_face_render(r, fb, face);
+}
+
 /* ---------- headless mode ---------- */
 static double now_seconds(void) {
     struct timespec ts;
@@ -416,7 +463,8 @@ static bool write_ppm(const char *path, const fb_framebuffer_t *fb) {
     return true;
 }
 
-static int run_headless(const char *out_dir, int width, int height) {
+static int run_headless(const char *out_dir, int width, int height,
+                        sim_renderer_t renderer, bool perf) {
     /* mkdir via POSIX calls, never system(): out_dir must not be able to
      * inject shell syntax. */
     {
@@ -450,6 +498,14 @@ static int run_headless(const char *out_dir, int width, int height) {
         return 2;
     }
 
+    sim_face_renderer_t fr;
+    if (!sim_face_renderer_init(&fr, renderer, width, height)) {
+        fprintf(stderr, "face renderer alloc failed\n");
+        fb_framebuffer_free(&fb);
+        return 2;
+    }
+    printf("headless: renderer=%s\n", sim_renderer_name(renderer));
+
     double t0 = now_seconds();
     long rendered = 0;
     char path[1024];
@@ -463,7 +519,7 @@ static int run_headless(const char *out_dir, int width, int height) {
                             ? simulated_mic_level(face.time_ms) : 0.0f;
             fb_face_update(&face, step_ms, audio);
         }
-        fb_render_face(&fb, &face.params, &face.config);
+        sim_face_render(&fr, &fb, &face);
         rendered++;
         snprintf(path, sizeof(path), "%s/%s.ppm", out_dir, fb_state_name((fb_state_t)s));
         printf("shot %-10s openness=%.2f mouth=%.2f curve=%+.2f -> %s\n",
@@ -480,7 +536,7 @@ static int run_headless(const char *out_dir, int width, int height) {
     for (int i = 0; i < 600 && !shot; i++) {
         fb_face_update(&face, step_ms, 0.0f);
         if (face.params.blink_factor < 0.35f) {
-            fb_render_face(&fb, &face.params, &face.config);
+            sim_face_render(&fr, &fb, &face);
             rendered++;
             snprintf(path, sizeof(path), "%s/idle_blink.ppm", out_dir);
             printf("shot %-10s blink=%.2f -> %s\n", "idle_blink",
@@ -495,12 +551,29 @@ static int run_headless(const char *out_dir, int width, int height) {
     printf("headless: %ld frames rendered at %dx%d in %.2f s (%.0f fps render-only)\n",
            (long)rendered, width, height,
            dt, dt > 0 ? rendered / dt : 0.0);
+    if (perf) {
+        double avg_us = rendered ? (dt * 1e6 / (double)rendered) : 0.0;
+        double est_spi_kbps = avg_us > 0 ? (153600.0 * 2.0 / avg_us * 1e6 / 8.0 / 1000.0) : 0.0;
+        /* ESTIMATE ONLY: device SPI bytes/transfer time are unverified;
+         * this converts host paint time into the Mbps a full-frame @ measured
+         * fps transfer would need (320x240 RGB565 = 153600 B/frame). */
+        printf("perf[renderer=%s]: avg %.1f us/frame", sim_renderer_name(renderer), avg_us);
+        if (fr.renderer == RENDER_SHARED) {
+            uint64_t avg_dirty = fr.frames ? fr.dirty_px_total / fr.frames : 0;
+            double frac = avg_dirty / (double)(width * height);
+            printf(", avg dirty %" PRIu64 " px (%.1f%% of frame), est full-frame SPI @measured-fps %.0f kbps (unverified)",
+                   avg_dirty, frac * 100.0, est_spi_kbps);
+        }
+        printf("\n");
+    }
+    sim_face_renderer_free(&fr);
     fb_framebuffer_free(&fb);
     return 0;
 }
 
 /* ---------- interactive mode ---------- */
-static int run_interactive(int logical_w, int logical_h, int scale) {
+static int run_interactive(int logical_w, int logical_h, int scale,
+                           sim_renderer_t sim_rnd, long max_frames) {
     sim_layout_window(logical_w, logical_h, scale);
     layout_controls();
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -530,6 +603,16 @@ static int run_interactive(int logical_w, int logical_h, int scale) {
         return 2;
     }
 
+    sim_face_renderer_t face_r;
+    if (!sim_face_renderer_init(&face_r, sim_rnd, SIM_W, FACE_H)) {
+        fprintf(stderr, "face renderer alloc failed\n");
+        fb_framebuffer_free(&face_fb);
+        fb_framebuffer_free(&screen_fb);
+        return 2;
+    }
+    printf("simulator renderer: %s (shared painter RGB565)\n",
+           sim_renderer_name(sim_rnd));
+
     fb_config_t cfg;
     fb_config_default(&cfg);
     fb_face_t face;
@@ -547,6 +630,8 @@ static int run_interactive(int logical_w, int logical_h, int scale) {
     long frames = 0;
     uint64_t fps_window_start = SDL_GetTicks();
     printf("FlowBot simulator running. Space=hold to talk, 1-7 states, D=demo, Esc=quit.\n");
+    if (max_frames > 0)
+        printf("auto-exit after %ld frames (smoke mode).\n", max_frames);
 
     while (running) {
         SDL_Event ev;
@@ -603,7 +688,7 @@ static int run_interactive(int logical_w, int logical_h, int scale) {
         fb_face_update(&face, dt, audio);
 
         /* Render face region, blit into screen buffer, draw controls. */
-        fb_render_face(&face_fb, &face.params, &face.config);
+        sim_face_render(&face_r, &face_fb, &face);
         memcpy(screen_fb.pixels, face_fb.pixels,
                (size_t)SIM_W * FACE_H * 3);
         draw_controls(&screen_fb, face.state, ctl.ptt_active, ctl.demo_on);
@@ -634,6 +719,10 @@ static int run_interactive(int logical_w, int logical_h, int scale) {
         }
 
         frames++;
+        if (max_frames > 0 && frames >= max_frames) {
+            printf("smoke: %ld frames rendered, exiting.\n", frames);
+            running = false;
+        }
         if (now - fps_window_start >= 2000) {
             printf("  ~%.0f fps, state=%s\n", frames * 1000.0 / (double)(now - fps_window_start),
                    fb_state_name(face.state));
@@ -644,6 +733,7 @@ static int run_interactive(int logical_w, int logical_h, int scale) {
     }
 
     free(rgba);
+    sim_face_renderer_free(&face_r);
     fb_framebuffer_free(&face_fb);
     fb_framebuffer_free(&screen_fb);
     SDL_DestroyTexture(tex);
@@ -655,6 +745,9 @@ static int run_interactive(int logical_w, int logical_h, int scale) {
 
 int main(int argc, char **argv) {
     const char *out_dir = "build/shots";
+    sim_renderer_t sim_renderer = RENDER_SHARED;
+    bool perf = false;
+    long max_frames = 0;
     int size = 480;
     int width = 0, height = 0;
     int scale = 2;
@@ -673,11 +766,23 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) scale = atoi(argv[++i]);
         else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) { width = atoi(argv[++i]); wh_given = true; }
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) { height = atoi(argv[++i]); wh_given = true; }
-        else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+        else if (strcmp(argv[i], "--renderer") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (strcmp(v, "shared") == 0) sim_renderer = RENDER_SHARED;
+            else if (strcmp(v, "legacy") == 0) sim_renderer = RENDER_LEGACY;
+            else { fprintf(stderr, "--renderer must be shared|legacy\n"); return 2; }
+        } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+            max_frames = atol(argv[++i]);
+            if (max_frames < 0) { fprintf(stderr, "--frames must be >= 0\n"); return 2; }
+        } else if (strcmp(argv[i], "--perf") == 0) { perf = true;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("Usage: flowbot_sim [--headless --out DIR [--size PX | --portrait | --width PX --height PX]]\n"
                    "                   [--portrait | --landscape] [--scale 1..4]\n"
                    "  Interactive default: 320x240 landscape at 2x (640x480 window).\n"
-                   "  Headless default:    320x240 landscape stills.\n");
+                   "  Headless default:    320x240 landscape stills.\n"
+                   "  Face rendering defaults to the SHARED painter (src/lvgl_paint.c,\n"
+                   "  the same RGB565 implementation the device LVGL view uses);\n"
+                   "  --renderer legacy selects the RGB888 reference (src/render.c).\n");
             return 0;
         } else {
             fprintf(stderr, "unknown arg: %s (try --help)\n", argv[i]);
@@ -701,12 +806,12 @@ int main(int argc, char **argv) {
     if (headless) {
         if (wh_given) { logical_w = width; logical_h = height; }
         else if (size_given && !portrait && !landscape) { logical_w = size; logical_h = size; }
-        return run_headless(out_dir, logical_w, logical_h);
+        return run_headless(out_dir, logical_w, logical_h, sim_renderer, perf);
     }
     if (size_given || out_given || wh_given) {
         fprintf(stderr, "--size/--width/--height/--out are only for --headless mode\n");
         return 2;
     }
     /* Interactive: logical board size scaled for the desktop window. */
-    return run_interactive(logical_w, logical_h, scale);
+    return run_interactive(logical_w, logical_h, scale, sim_renderer, max_frames);
 }

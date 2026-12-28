@@ -12,7 +12,8 @@
 - [x] Simulated touchscreen: mouse state buttons, HOLD TO TALK, AUTO DEMO; keyboard Space/1-7/D/Esc
 - [x] Headless stills (`--headless`, `--portrait` = 240x320 board resolution) + PPM→PNG
 - [ ] Polish: make idle vs listening more distinct at a glance (planned look pass)
-- [ ] LVGL view mapping `fb_face_params_t` (guarded `src/lvgl_view.c` exists, NULL-img bug fixed; still uncompiled — needs LVGL pin + hardware)
+- [x] LVGL view mapping `fb_face_params_t` (`src/lvgl_view.c` lifetime-safe over the shared painter, LVGL 8.3.11 pinned; host-tested, device run pending hardware)
+- [x] Shared-presentation SDL adapter + screenshot tests (`simulator/sdl_adapter.{h,c}`, `sdl_adapter` 151 + `screenshots` 135 checks; shared painter is now the simulator default, legacy kept as parity reference)
 
 ## 3. FlowSynt integration — mock done, real service pending
 - [x] Protocol v1 contract (`docs/API.md`, `protocol.h`, `schemas/protocol-v1.schema.json`) + mock backend: pairing, refresh (rotation invalidates prior access tokens), revoke (closes live WS), status, agent, capabilities/config, voice sessions/transcribe, tasks, notifications, approvals (409 on re-decide), WebSocket push; strict validation + fault-injection suite (2026-12-27 review)

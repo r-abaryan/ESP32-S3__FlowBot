@@ -17,9 +17,10 @@ Provisional LCDWIKI ES3C28P: ESP32-S3 N16R8, 16 MB flash / 8 MB PSRAM, 2.8-inch 
 | `include/flowbot/render.h`, `src/render.c` | Software RGB888 framebuffer renderer (simulator/screenshots). On device the same params drive an LVGL view. |
 | `include/flowbot/protocol.h`, `src/protocol.c` | Wire protocol v1: message-type names + state-name parsing |
 | `simulator/main.c` | Desktop virtual FlowBot (SDL2), interactive + headless stills |
+| `simulator/sdl_adapter.h`, `simulator/sdl_adapter.c` | Shared-presentation SDL adapter: RGB565 shared painter -> RGB888 stills / SDL texture (desktop twin of the LVGL device view); `--renderer shared|legacy`, `--perf`, `--frames N` smoke mode |
 | `tools/mock_backend.py` | Mock FlowSynt service (HTTP + WebSocket), protocol v1 |
 | `firmware/` | ESP32-S3 ESP-IDF skeleton reusing `src/*.c` unchanged; 16 MB flash, dual-OTA partitions. No drivers/pins yet. |
-| `tests/` | C face-core tests + Python mock-backend integration test |
+| `tests/` | C face-core tests + Python mock-backend integration test; `test_sdl_adapter.c` + `test_screenshots.py` pin the SDL adapter and its screenshot stills |
 | `docs/API.md` | Versioned FlowBot <-> FlowSynt contract (proposed, not assumed) |
 | `docs/ARCHITECTURE.md` | Architecture, interfaces, security, open decisions |
 | `docs/BOARD.md` | Confirmed board profile + arrival checklist |

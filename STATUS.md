@@ -1,6 +1,6 @@
 # STATUS.md
 
-Last updated: 2026-12-27 (engineering review pass — see docs/REVIEW-2026-12-27.md)
+Last updated: 2026-12-28 (shared-presentation SDL adapter + screenshot tests)
 
 ## Board target
 
@@ -29,6 +29,18 @@ physically verified**. No hardware has run this code.
   states + blink. All stills re-rendered and visually inspected
   2026-12-27 (montage): eyes+mouth only, per-state colours/glyphs read
   correctly; portrait/square modes + bad-arg exit codes checked.
+- Shared-presentation SDL adapter (`simulator/sdl_adapter.{h,c}`,
+  extracted from `simulator/main.c`'s in-progress work; `main.c` now
+  delegates to it): default `--renderer shared` drives the same RGB565
+  painter as the LVGL device view, `--renderer legacy` keeps the RGB888
+  reference, `--perf` reports dirty pixels, `--frames N` smoke-exits the
+  interactive loop. Screenshot tests: `sdl_adapter` C suite (151 checks:
+  parity MAE 2.58/255, dirty accounting, stills at 320x240/240x320,
+  SDL dummy-driver texture path) + `screenshots` Python E2E (135 checks:
+  stills in 3 sizes, shared-vs-legacy parity, determinism, CLI guards).
+  Local ctest 12/12 pass; UBSan clean locally, ASan via CI. Interactive
+  window itself only smoke-tested headlessly (`--frames`, dummy driver);
+  no physical display run.
 - CI (`.github/workflows/ci.yml`): host build+`ctest` (now 8 suites) +
   headless-still artifacts; ASan/UBSan host job (now also protocol/edge/
   fault suites); **pinned ESP-IDF v5.3.2 esp32s3 firmware compile job**
