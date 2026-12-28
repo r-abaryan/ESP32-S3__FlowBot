@@ -1,6 +1,51 @@
 # STATUS.md
 
-Last updated: 2026-12-28 (shared-presentation SDL adapter + screenshot tests)
+Last updated: 2026-12-28 (PR #2 follow-up review corrections + device client/provisioning)
+
+
+## PR #2 follow-up corrections (2026-12-28 review, in response to owner findings)
+
+- SDL presentation no longer suppresses errors: `SDL_UpdateTexture` /
+  `SDL_RenderCopy` failures fail the frame (counted in `failed`, never
+  `presented`); simulator exits nonzero on rendering error. Interactive
+  smoke fails on genuine errors, skips only on demonstrably unavailable
+  dummy video driver.
+- Persistent reusable buffers: presenter allocates its RGBA staging
+  buffer once (no per-frame malloc/free); texture is
+  `SDL_PIXELFORMAT_RGBA32` (asserted in tests via `SDL_QueryTexture`).
+- Screenshot parity now gates the background too (pixels outside the
+  legacy reference foreground): background MAE + worst-pixel delta.
+- Voice priority-zero: feed copies PCM (safe caller-buffer reuse),
+  pop transfers ownership (`fb_voice_frame_dispose`), strict nonzero
+  session ids on async APIs, retired ids never reused, auto-id space
+  exhausts at UINT32_MAX (no wrap), bounded frames (<=16000 samples,
+  64 frames / 48000 queued samples), optional lock hooks with events
+  delivered after unlock, session-scoped cancel/interrupt.
+- `scripts/ppm2png.py --transparent` removes the page/head background
+  from PNG stills (alpha-keyed on corner background); CI artifacts use
+  it. SDL adapter test now runs in the ASan/UBSan sanitizers job.
+- LVGL: view test now renders real pixels through LVGL refresh and
+  byte-compares against the shared painter (32 checks, host LVGL
+  8.3.11). Firmware compiles the LVGL view (component 8.3.11).
+
+## Device client / provisioning / drivers (same pass, host-verified)
+
+- `src/device_client.c`: protocol-v1 client over pluggable transport
+  (ESP-IDF HTTPS/WSS and POSIX HTTP share it): pairing, refresh
+  rotation (401 -> one refresh + retry), revoke wiping credentials,
+  capabilities/config/agent assignment/status, voice sessions +
+  base64 PCM over WS, approvals (HTTP+WS), notification ack, inbound
+  WS dispatch to typed events, reconnect backoff. Credential store is
+  a platform callback (NVS on device, test store on host).
+- E2E vs live mock: `device_client_e2e` (C binary via host transport,
+  36 checks) + simulator `--connect` scripted turn. ctest 14/14 local.
+- `src/provisioning.c`: Wi-Fi provisioning FSM (AP portal -> STA ->
+  pairing -> online, attempt exhaustion, factory reset) — 22 checks.
+- Firmware `board_drivers.c`: provisional ILI9341V SPI, FT6336G I2C,
+  ES8311 probe + I2S std, battery ADC behind `hal.h`.
+  **Compile-only: never run on hardware; pins/controllers per vendor
+  docs, must be verified per docs/HARDWARE-BRINGUP.md.** Firmware
+  `main.c` does not yet wire LVGL view/provisioning/client tasks.
 
 ## Board target
 

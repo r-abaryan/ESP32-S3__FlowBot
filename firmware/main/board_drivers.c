@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-#include "driver/adc_oneshot.h"
+#include "esp_adc/adc_oneshot.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
