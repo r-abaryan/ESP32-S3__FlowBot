@@ -14,10 +14,17 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # credentials must never be committed. Provision them at runtime
 # (see docs/API.md pairing flow and docs/ARCHITECTURE.md security).
 # --- Security / transport (hardware-independent defaults) ---
-CONFIG_NVS_ENCRYPT=y
+# NVS encryption: CONFIG_NVS_ENCRYPTION (IDF 5.3.2, menu NVS) depends on
+# SECURE_FLASH_ENC_ENABLED || SOC_HMAC_SUPPORTED and is therefore NOT
+# enabled by default here. The fbcreds_cfg partition carries the
+# "encrypted" flag so a production build WITH flash encryption/HMAC
+# eFuse keys encrypts it; until those keys are provisioned per unit the
+# partition is NOT production-encrypted (see docs/HARDWARE-BRINGUP.md).
+# Do not claim production encryption until eFuse provisioning is verified.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
-CONFIG_ESP_WEBSOCKET_CLIENT_ENABLE_WS_PROTOCOL=y
+# (esp_websocket_client 1.9 has no such Kconfig in IDF 5.3.2; default WS
+# protocol is compiled in. Removed dead symbol assignment.)
 CONFIG_LWIP_SNTP_MAX_SERVERS=1
 # Wi-Fi via provisioning FSM only; no committed SSIDs/passwords.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4

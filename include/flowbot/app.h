@@ -88,6 +88,9 @@ typedef enum {
     FB_APP_CMD_NET_CONNECTED,     /* platform link state via controller */
     FB_APP_CMD_CLIENT_EVENT,      /* from device client callback */
     FB_APP_CMD_DIAG_TOGGLE,
+    FB_APP_CMD_DEFER_RECONNECT, /* net task: provisioning owns reconnect policy */
+    FB_APP_CMD_ONLINE_SET,      /* net task: controller online flag (arg) */
+    FB_APP_CMD_WS_CONNECTED,    /* transport: ws_connected snapshot (arg) */
 } fb_app_cmd_kind_t;
 
 typedef struct {
@@ -125,6 +128,18 @@ typedef struct {
 typedef bool (*fb_app_net_enqueue_fn)(void *ctx, const fb_netreq_t *req);
 
 typedef void (*fb_app_lock_fn)(void *ctx);
+/* Published diagnostics snapshot view (copied from snap_* fields under
+ * the app lock; diag/touch tasks never read live controller state). */
+typedef struct {
+    char line[256];
+    char prov_state[24];
+    uint32_t persist_failures;
+    bool ws_connected;
+    bool recording;
+    bool is_approval;
+    char approval_summary[512];
+    char approval_risk[24];
+} fb_app_diag_snapshot_t;
 typedef struct {
     fb_voice_t voice;
     fb_face_t face;
@@ -228,7 +243,14 @@ typedef struct {
     bool snap_playing;
     bool snap_diag;
     uint64_t snap_ms;
+    /* Diagnostics snapshot (published by poll; read by diag task). The
+     * diag task NEVER reads live controller fields. */
+    char snap_diag_line[256];
+    char snap_prov_state[24];
+    uint32_t snap_persist_failures;
+    bool snap_ws_connected;
 } fb_app_t;
+void fb_app_diag_snapshot(const fb_app_t *app, fb_app_diag_snapshot_t *out);
 
 /* Install the network-worker enqueue hook (firmware: FreeRTOS queue to
  * the net task; host: inline step via fb_app_net_worker_step). */
@@ -245,6 +267,10 @@ void fb_app_net_post_result(fb_app_t *app, const fb_netreq_t *req, bool ok);
 void fb_app_playback_done_via_queue(fb_app_t *app, bool ok);
 /* Platform link-state change routed through the controller. */
 void fb_app_set_net_connected_cmd(fb_app_t *app, bool connected);
+/* Net-task-owned flags routed through the controller queue. */
+void fb_app_set_defer_reconnect_cmd(fb_app_t *app, bool defer);
+void fb_app_set_online_cmd(fb_app_t *app, bool online);
+void fb_app_set_ws_connected_cmd(fb_app_t *app, bool connected);
 
 void fb_app_init(fb_app_t *app, fb_client_t *client, fb_hal_t *hal,
                  const fb_config_t *config);

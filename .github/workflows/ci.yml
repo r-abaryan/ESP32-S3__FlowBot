@@ -84,6 +84,26 @@ jobs:
           cd firmware
           idf.py set-target esp32s3
           idf.py build
+          # Pinned-component lockfile: commit it so every build resolves
+          # identical LVGL/WebSocket versions (see idf_component.yml).
+          cp dependencies.lock ../dependencies.lock || true
+          # Flash bundle: app + bootloader + partition table + args.
+          mkdir -p ../flash-bundle
+          cp build/*.bin build/flash_args ../flash-bundle/
+          cp build/bootloader/*.bin ../flash-bundle/bootloader.bin 2>/dev/null || true
+          cat > ../flash-bundle/FLASHING.md <<'EOF2'
+          # FlowBot firmware flash bundle (ESP32-S3, 16 MB)
+          Requires esptool: `pip install esptool`
+          1. Build/obtain: flowbot.bin (app), bootloader.bin, partitions.bin
+          2. Erase (optional, first flash): `esptool.py --chip esp32s3 erase_flash`
+          3. Flash using flash_args in this bundle, e.g.:
+             `esptool.py --chip esp32s3 write_flash @flash_args`
+             (addresses: bootloader 0x0, partitions 0x8000, app 0x20000)
+          4. Open serial monitor at 115200 baud; first boot with no Wi-Fi
+             credentials opens the FlowBot-XXXX setup AP (password shown
+             on the device display, 5-minute window).
+          WARNING: not yet verified on physical hardware.
+          EOF2
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-esp32s3
@@ -91,4 +111,6 @@ jobs:
             firmware/build/*.bin
             firmware/build/*.elf
             firmware/build/flash_args
+            flash-bundle
+            dependencies.lock
           if-no-files-found: error

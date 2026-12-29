@@ -33,3 +33,8 @@
 #define LV_BUILD_EXAMPLES 0
 
 #endif /* LV_CONF_H */
+
+/* Text labels (approval summary/risk, setup hints) need a real font. */
+#define LV_FONT_MONTSERRAT_14 1
+#define LV_FONT_MONTSERRAT_16 1
+#define LV_FONT_DEFAULT &lv_font_montserrat_14

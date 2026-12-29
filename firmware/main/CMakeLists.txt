@@ -18,6 +18,7 @@ idf_component_register(
         "../../src/json_min.c"
         "../../src/app.c"
         "../../src/form_decode.c"
+        "../../src/ws_reasm.c"
     INCLUDE_DIRS
         "."
         "../../include"

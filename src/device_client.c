@@ -1,6 +1,7 @@
 /* Device client core — see include/flowbot/device_client.h. */
 #include "flowbot/device_client.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -465,9 +466,9 @@ fb_client_result_t fb_client_voice_feed_audio(fb_client_t *c,
     }
     snprintf(msg, b64cap + 256,
              "{\"v\":1,\"type\":\"voice.audio\",\"session_id\":\"%s\","
-             "\"seq\":%u,"
+             "\"seq\":%" PRIu32 ","
              "\"audio_b64\":\"%s\",\"format\":\"pcm_s16le\"}",
-             c->backend_session, (unsigned)c->upload_seq_next++, b64);
+             c->backend_session, c->upload_seq_next++, b64);
     fb_client_result_t r = ws_send(c, msg);
     free(b64); free(msg);
     return r;

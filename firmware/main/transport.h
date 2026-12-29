@@ -14,6 +14,7 @@
 #define FLOWBOT_FW_TRANSPORT_H
 #include "flowbot/device_client.h"
 #include "flowbot/app.h"
+#include "flowbot/ws_reasm.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,15 +27,9 @@ typedef struct {
     void *ws_lock;          /* SemaphoreHandle_t (send + lifecycle serialisation) */
     fb_app_t *app;          /* event sink owner (inbound dispatch) */
     bool ws_connected;
-    uint32_t rx_overflow;   /* WS messages dropped for size */
-    uint32_t rx_fragments;  /* fragmented messages reassembled */
-    uint32_t rx_incomplete; /* incomplete/interleaved messages rejected */
     uint32_t tx_partial;    /* sends that needed multiple chunks */
-    /* Fragment reassembly state (WS task-owned) */
-    char rx_buf[FB_FW_WS_MAX_MESSAGE];
-    size_t rx_len;
-    int rx_opcode;          /* test-harness visible fragment opcode */
-    bool rx_in_progress;
+    /* Fragment reassembly state (WS task-owned) — shared module. */
+    fb_ws_reasm_t rx;
 } fb_fw_transport_t;
 
 /* Build fb_client_transport_t callbacks bound to `t` (not started). */
@@ -44,14 +39,24 @@ void fb_fw_transport_fill(fb_fw_transport_t *t, fb_client_transport_t *out);
 /* Start/stop the WSS connection (Authorization: Bearer at handshake). */
 bool fb_fw_ws_start(fb_fw_transport_t *t, const char *access_token);
 void fb_fw_ws_stop(fb_fw_transport_t *t);
-/* Feed one WS fragment (also used by host tests for the reassembly
- * logic against a stubbed client): fin=1 marks the last fragment. */
+/* Feed one WS fragment (host-test seam over fb_ws_reasm_feed with
+ * unknown transport offsets): fin=1 marks the protocol-final frame. */
 void fb_fw_ws_feed_fragment(fb_fw_transport_t *t, int opcode,
                             const uint8_t *data, size_t len, int fin);
+/* Feed one esp_websocket_client DATA event chunk: payload_offset /
+ * payload_len participate in validation (never append-only). */
+void fb_fw_ws_feed_event(fb_fw_transport_t *t, int opcode,
+                         const uint8_t *data, size_t len,
+                         size_t payload_offset, size_t payload_len, int fin);
 /* Provisioning helpers implemented in provisioning_portal.c:
  * SoftAP + captive portal HTTP server on the AP netif. */
 bool fb_fw_portal_start(void);
 bool fb_fw_portal_window_open_impl(void);
+/* Current AP credentials for the on-screen setup display. Empty when
+ * no portal is running. Password is for the physically-present user
+ * on the device display only — never log it in production. */
+const char *fb_fw_portal_ssid(void);
+const char *fb_fw_portal_password(void);
 void fb_fw_portal_stop(void);
 /* Boot credential restore (encrypted NVS partition "fbcreds_cfg"). */
 bool fb_fw_creds_load(char *device_id, size_t dcap, char *access, size_t acap,

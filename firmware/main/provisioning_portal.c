@@ -1,10 +1,12 @@
 /* SoftAP captive portal (ESP-IDF v5.3.2): implements the platform side of
  * the fb_prov_t commands START_AP/STOP_AP.
  *
- * GPT-sol P0-8 / P1-15 hardening:
- *  - Unique per-device setup AP: SSID "FlowBot-XXXX" and an 8-char setup
- *    password derived from the chip ID (printed on the device log + the
- *    pairing prompt), WPA2. Never an open predictable AP.
+ * GPT review hardening (resume pass):
+ *  - Unique per-device setup AP: SSID "FlowBot-XXXX" (public MAC suffix
+ *    is identification only) + 8-char password from esp_fill_random()
+ *    (32-char alphabet => ~40 bits; hardware TRNG). Password is shown
+ *    on the device display for the physically-present user and is NOT
+ *    written to production logs (only a masked hint is logged).
  *  - Limited provisioning window: the AP auto-stops after
  *    FB_PORTAL_WINDOW_MS or once the STA connects (STOP_AP).
  *  - Complete request-body collection: httpd_req_recv looped until EOF
@@ -57,12 +59,23 @@ static const char *FORM =
     "Pairing code <input name=code><br>"
     "<button>Connect</button></form>";
 
+extern bool fb_fw_portal_window_open_impl(void);
 static esp_err_t root_h(httpd_req_t *r) {
+    if (!fb_fw_portal_window_open_impl()) {
+        httpd_resp_set_status(r, "410 Gone");
+        const char *m = "setup window expired";
+        return httpd_resp_send(r, m, strlen(m));
+    }
     httpd_resp_set_type(r, "text/html");
     return httpd_resp_send(r, FORM, strlen(FORM));
 }
 
 static esp_err_t submit_h(httpd_req_t *r) {
+    if (!fb_fw_portal_window_open_impl()) {
+        httpd_resp_set_status(r, "410 Gone");
+        const char *m = "setup window expired";
+        return httpd_resp_send(r, m, strlen(m));
+    }
     /* Collect the FULL body (bounded); a partial read must never decode
      * a truncated password as if it were complete. */
     char body[FB_PORTAL_BODY_MAX + 1];
@@ -138,10 +151,15 @@ bool fb_fw_portal_start(void) {
     s_portal_start_us = esp_timer_get_time();
     ESP_LOGI(TAG, "captive portal up on %s (setup password on device log/display)",
              s_ap_ssid);
-    ESP_LOGW(TAG, "setup password: %s (unique per device; window %d min)",
-             s_ap_password, FB_PORTAL_WINDOW_MS / 60000);
+    /* Password shown on the device display (main.c caption); logs get
+     * only a masked hint so credentials never leak into log archives. */
+    ESP_LOGI(TAG, "setup password on device display (window %d min)",
+             FB_PORTAL_WINDOW_MS / 60000);
     return true;
 }
+
+const char *fb_fw_portal_ssid(void) { return s_server ? s_ap_ssid : ""; }
+const char *fb_fw_portal_password(void) { return s_server ? s_ap_password : ""; }
 
 bool fb_fw_portal_window_open_impl(void) {
     if (!s_server) return false;

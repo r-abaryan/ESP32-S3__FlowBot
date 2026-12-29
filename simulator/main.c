@@ -878,7 +878,7 @@ static int run_lifecycle(const char *base_url, const char *pairing_code) {
     fb_app_poll(&app, now += 16, 16);
     LCHECK(app.voice.state == FB_VOICE_THINKING && app.voice.submitted, "release -> submitted");
     LCHECK(app.stats.uploaded_frames > 0, "pooled capture uploaded");
-    printf("lifecycle: uploaded_frames=%u samples=%u session=%s\n",
+    printf("lifecycle: uploaded_frames=%" PRIu32 " samples=%" PRIu32 " session=%s\n",
            app.stats.uploaded_frames, app.stats.captured_samples,
            c.backend_session);
 
@@ -931,7 +931,7 @@ static int run_lifecycle(const char *base_url, const char *pairing_code) {
     LCHECK(app.voice.state == FB_VOICE_IDLE, "turn idle after drained playback");
     LCHECK(app.stats.played_turns == 1, "exactly one played turn");
     LCHECK(mock.audio_written_frames == 6400, "all 6400 reply samples written to HAL");
-    printf("lifecycle: written=%u chunks=%u played=%u stale_dropped(client)=%u transcript=%.40s\n",
+    printf("lifecycle: written=%" PRIu32 " chunks=%" PRIu32 " played=%" PRIu32 " stale_dropped(client)=%u transcript=%.40s\n",
            mock.audio_written_frames, app.stats.playback_chunks_written,
            app.stats.played_turns, c.stale_events_dropped, app.last_transcript);
 

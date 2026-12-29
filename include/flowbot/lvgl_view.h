@@ -21,6 +21,7 @@
 
 typedef struct {
     lv_obj_t *img;
+    lv_obj_t *caption; /* approval summary/risk text overlay (LVGL-owned) */
     lv_img_dsc_t dsc; /* view-owned: LVGL keeps this pointer */
     fb_painter_t painter;
     uint16_t *pixels; /* caller-owned RGB565 backing store, width*height */
@@ -41,6 +42,12 @@ bool fb_lvgl_view_resize(fb_lvgl_view_t *view, int width, int height,
                          uint16_t *pixels, size_t pixels_cap);
 void fb_lvgl_view_update(fb_lvgl_view_t *view, const fb_face_params_t *params,
                          const fb_config_t *config);
+/* Show the exact approval request (summary + risk) as visible text.
+ * Empty summary hides the overlay. Text is copied by LVGL label. */
+void fb_lvgl_view_show_caption(fb_lvgl_view_t *view, const char *summary,
+                               const char *risk);
+/* Read-back for tests: current caption text ("" when hidden). */
+const char *fb_lvgl_view_caption(const fb_lvgl_view_t *view);
 #else
 typedef struct { void *pixels; int width, height; } fb_lvgl_view_t;
 #endif

@@ -24,6 +24,7 @@
  * DOCUMENTED-NOT-VERIFIED on hardware: compiles in CI under pinned
  * ESP-IDF v5.3.2 (esp32s3). Pin/timing validation: docs/HARDWARE-BRINGUP.md.
  */
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -301,6 +302,22 @@ static void app_task(void *arg) {
         if (s_display_ready && s_lvgl_lock &&
             xSemaphoreTake(s_lvgl_lock, 0) == pdTRUE) {
             fb_lvgl_view_update(&s_view, &s_snap_params, &s_snap_config);
+            /* Visible approval text: exact summary + risk from the
+             * published snapshot (never live pending fields). */
+            if (s_app.snap_is_approval)
+                fb_lvgl_view_show_caption(&s_view, s_app.snap_approval_summary,
+                                          s_app.snap_approval_risk);
+            else if (fb_lvgl_view_caption(&s_view)[0])
+                fb_lvgl_view_show_caption(&s_view, "", "");
+            /* Portal setup password shown on screen while AP window open
+             * (physical-presence display; never logged in production). */
+            if (fb_fw_portal_window_open_impl() && s_app.prov.state == FB_PROV_AP_MODE) {
+                char hint[96];
+                snprintf(hint, sizeof(hint), "Wi-Fi setup: %s / %s",
+                         fb_fw_portal_ssid(), fb_fw_portal_password());
+                if (strcmp(fb_lvgl_view_caption(&s_view), hint) != 0)
+                    fb_lvgl_view_show_caption(&s_view, hint, "setup window");
+            }
             lv_timer_handler();
             xSemaphoreGive(s_lvgl_lock);
         }
@@ -416,7 +433,7 @@ static void net_task(void *arg) {
             acted = true;
             switch (cmd) {
             case FB_PROV_CMD_START_AP:
-                s_app.defer_reconnect = true;
+                fb_app_set_defer_reconnect_cmd(&s_app, true);
                 (void)fb_fw_portal_start();
                 break;
             case FB_PROV_CMD_STOP_AP:
@@ -437,7 +454,7 @@ static void net_task(void *arg) {
                 fb_fw_creds_wipe();
                 break;
             case FB_PROV_CMD_CONNECT_STA:
-                s_app.defer_reconnect = true;
+                fb_app_set_defer_reconnect_cmd(&s_app, true);
                 sta_connect(s_app.prov.ssid, s_app.prov.password);
                 break;
             case FB_PROV_CMD_START_PAIRING:
@@ -470,7 +487,7 @@ static void net_task(void *arg) {
                 fb_prov_handle(&s_app.prov, FB_PROV_EV_STA_CONNECTED,
                                NULL, NULL, NULL);
                 fb_app_set_net_connected_cmd(&s_app, true);
-                s_app.defer_reconnect = false;
+                fb_app_set_defer_reconnect_cmd(&s_app, false);
                 if (!s_client.paired) {
                     char d[96], a[160], r[160];
                     if (fb_fw_creds_load(d, sizeof(d), a, sizeof(a), r,
@@ -480,20 +497,20 @@ static void net_task(void *arg) {
                         fb_prov_handle(&s_app.prov, FB_PROV_EV_PAIR_OK, NULL,
                                        NULL, NULL);
                 }
-                if (s_client.paired && !s_fwtrans.ws_connected)
+                if (s_client.paired && !s_app.snap_ws_connected)
                     (void)fb_fw_ws_start(&s_fwtrans, s_client.access_token);
                 if (s_client.paired)
                     (void)fb_client_post_status(&s_client, "idle", -1,
                                                 FB_FIRMWARE_VERSION);
-                s_app.online = s_client.paired;
+                fb_app_set_online_cmd(&s_app, s_client.paired);
             }
         }
         if (s_app.prov.state == FB_PROV_ONLINE && s_client.paired) {
             fb_app_set_net_connected_cmd(&s_app, s_net_up);
-            s_app.defer_reconnect = false;
-            if (!s_fwtrans.ws_connected)
+            fb_app_set_defer_reconnect_cmd(&s_app, false);
+            if (!s_app.snap_ws_connected)
                 (void)fb_fw_ws_start(&s_fwtrans, s_client.access_token);
-            if (!s_app.online) {
+            if (!s_app.snap_online) {
                 static uint32_t last_status_ms;
                 uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
                 if (now_ms - last_status_ms >= 5000) {
@@ -501,7 +518,7 @@ static void net_task(void *arg) {
                     if (fb_client_post_status(&s_client, "idle", -1,
                                               FB_FIRMWARE_VERSION) ==
                         FB_CLIENT_OK)
-                        s_app.online = true;
+                        fb_app_set_online_cmd(&s_app, true);
                 }
             }
         }
@@ -512,12 +529,13 @@ static void net_task(void *arg) {
 static void diag_task(void *arg) {
     (void)arg;
     while (1) {
-        char line[256];
-        fb_app_diag_line(&s_app, line, sizeof(line));
-        ESP_LOGI(TAG, "diag: %s prov=%s ws=%d persist_fail=%u",
-                 line, fb_prov_state_name(s_app.prov.state),
-                 s_fwtrans.ws_connected ? 1 : 0,
-                 (unsigned)s_client.persist_failures);
+        /* Diagnostics read ONLY the poll-published snapshot — never
+         * live controller/client fields (single-owner enforcement). */
+        fb_app_diag_snapshot_t d;
+        fb_app_diag_snapshot(&s_app, &d);
+        ESP_LOGI(TAG, "diag: %s prov=%s ws=%d persist_fail=%" PRIu32,
+                 d.line, d.prov_state, d.ws_connected ? 1 : 0,
+                 d.persist_failures);
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
 }

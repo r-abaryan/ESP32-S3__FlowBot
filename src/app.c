@@ -14,6 +14,7 @@
  * each tick; display/touch tasks read ONLY the snapshot (P0-3). */
 #include "flowbot/app.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -756,6 +757,10 @@ static void publish_snapshot(fb_app_t *app, fb_state_t face_state) {
                         app->voice.playing;
     app->snap_diag = app->diag_mode;
     app->snap_ms = app->now_ms;
+    fb_app_diag_line(app, app->snap_diag_line, sizeof(app->snap_diag_line));
+    copy_str(app->snap_prov_state, sizeof(app->snap_prov_state),
+             fb_prov_state_name(app->prov.state));
+    app->snap_persist_failures = app->client ? app->client->persist_failures : 0;
 }
 
 void fb_app_poll(fb_app_t *app, uint64_t now_ms, uint32_t dt_ms) {
@@ -925,6 +930,15 @@ void fb_app_poll(fb_app_t *app, uint64_t now_ms, uint32_t dt_ms) {
             app->diag_mode = !app->diag_mode;
             app->stats.diag_ticks++;
             break;
+        case FB_APP_CMD_DEFER_RECONNECT:
+            app->defer_reconnect = cmd.arg != 0;
+            break;
+        case FB_APP_CMD_ONLINE_SET:
+            app->online = cmd.arg != 0;
+            break;
+        case FB_APP_CMD_WS_CONNECTED:
+            app->snap_ws_connected = cmd.arg != 0;
+            break;
         default: break;
         }
     }
@@ -1072,13 +1086,34 @@ void fb_app_set_net_connected_cmd(fb_app_t *app, bool connected) {
     (void)fb_app_post(app, &c);
 }
 
+void fb_app_set_defer_reconnect_cmd(fb_app_t *app, bool defer) {
+    if (!app) return;
+    fb_app_cmd_t c; memset(&c, 0, sizeof(c));
+    c.kind = FB_APP_CMD_DEFER_RECONNECT; c.arg = defer ? 1 : 0;
+    (void)fb_app_post(app, &c);
+}
+void fb_app_set_online_cmd(fb_app_t *app, bool online) {
+    if (!app) return;
+    fb_app_cmd_t c; memset(&c, 0, sizeof(c));
+    c.kind = FB_APP_CMD_ONLINE_SET; c.arg = online ? 1 : 0;
+    (void)fb_app_post(app, &c);
+}
+void fb_app_set_ws_connected_cmd(fb_app_t *app, bool connected) {
+    if (!app) return;
+    fb_app_cmd_t c; memset(&c, 0, sizeof(c));
+    c.kind = FB_APP_CMD_WS_CONNECTED; c.arg = connected ? 1 : 0;
+    (void)fb_app_post(app, &c);
+}
+
 void fb_app_diag_line(const fb_app_t *app, char *out, size_t cap) {
     if (!out || cap == 0) return;
     if (!app) { out[0] = '\0'; return; }
     const fb_app_stats_t *st = &app->stats;
     snprintf(out, cap,
-             "st=%s cap=%u/%u up=%u pb_w=%u/%u played=%u fail=%u stale=%u "
-             "drop=%u hb=%u rec=%u prov=%s net=%d diag=%u",
+             "st=%s cap=%" PRIu32 "/%" PRIu32 " up=%" PRIu32 " pb_w=%" PRIu32
+             "/%" PRIu32 " played=%" PRIu32 " fail=%" PRIu32 " stale=%" PRIu32
+             " drop=%" PRIu32 " hb=%" PRIu32 " rec=%" PRIu32
+             " prov=%s net=%d diag=%" PRIu32,
              fb_state_name(app->face.state), app->voice.frames_fed,
              app->voice.frames_dropped, st->uploaded_frames,
              st->playback_chunks_written, st->playback_samples_written,
@@ -1086,6 +1121,25 @@ void fb_app_diag_line(const fb_app_t *app, char *out, size_t cap) {
              st->queue_dropped, st->heartbeats, st->reconnects,
              fb_prov_state_name(app->prov.state),
              app->net_connected ? 1 : 0, st->diag_ticks);
+}
+
+void fb_app_diag_snapshot(const fb_app_t *app, fb_app_diag_snapshot_t *out) {
+    if (!app || !out) return;
+    /* Copy snap_* under the app lock so diag/touch tasks never race
+     * publish_snapshot(). app_lock takes hooks via a non-const alias. */
+    fb_app_t *a = (fb_app_t *)app;
+    app_lock(a);
+    memset(out, 0, sizeof(*out));
+    copy_str(out->line, sizeof(out->line), app->snap_diag_line);
+    copy_str(out->prov_state, sizeof(out->prov_state), app->snap_prov_state);
+    out->persist_failures = app->snap_persist_failures;
+    out->ws_connected = app->snap_ws_connected;
+    out->recording = app->snap_recording;
+    out->is_approval = app->snap_is_approval;
+    copy_str(out->approval_summary, sizeof(out->approval_summary),
+             app->snap_approval_summary);
+    copy_str(out->approval_risk, sizeof(out->approval_risk), app->snap_approval_risk);
+    app_unlock(a);
 }
 
 fb_state_t fb_app_face_state(const fb_app_t *app) {
