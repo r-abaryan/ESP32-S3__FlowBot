@@ -33,7 +33,6 @@ idf_component_register(
         esp_adc
         esp_http_client
         esp_websocket_client
-        esp_crt_bundle
         esp_http_server
         mbedtls
         heap
