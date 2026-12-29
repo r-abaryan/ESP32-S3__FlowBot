@@ -30,6 +30,15 @@ CONFIG_LWIP_SNTP_MAX_SERVERS=1
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+# GPT analyser fix (CI d5db465): SPIRAM_TRY_ALLOCATE_WIFI_LWIP raises the
+# ESP_WIFI_RX_BA_WIN default 6 -> 16, tripping wifi_init.c #errors
+# (BA_WIN must be <= DYNAMIC_RX_BUFFER_NUM and <= 2*STATIC_RX_BUFFER_NUM).
+# Pin it back to the pre-PSRAM default of 6; 8 would pass with no margin.
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+# SPIRAM_USE_MALLOC makes dynamic TX unavailable; bound static TX
+# buffers instead (default is 16 x ~1.6 KiB internal RAM).
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 
 # PSRAM (board target 8 MB; see docs/BOARD.md — verify fitted size on HW):
 # large buffers (app controller, WS reassembly, framebuffers) live here
