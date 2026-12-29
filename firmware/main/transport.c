@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_websocket_client.h"
@@ -231,16 +232,15 @@ static bool fw_ws_send(void *ctx, const char *text) {
     }
     esp_websocket_client_handle_t ws = (esp_websocket_client_handle_t)t->ws;
     size_t len = strlen(text);
-    size_t sent = 0;
-    bool ok = true;
-    while (sent < len) {
-        int chunk = (int)(len - sent > 4096 ? 4096 : len - sent);
-        int n = esp_websocket_client_send_text(ws, text + sent, chunk,
-                                               pdMS_TO_TICKS(FW_WS_SEND_TIMEOUT_MS));
-        if (n <= 0) { ok = false; break; }
-        if ((size_t)n < (size_t)chunk) t->tx_partial++;
-        sent += (size_t)n;
-    }
+    /* One send_text call must carry the WHOLE message. Re-calling
+     * send_text on a remainder would emit a SECOND WebSocket message
+     * (not a continuation frame), corrupting JSON framing. A short
+     * send is therefore a hard failure (counted), never a retry-loop
+     * that silently splits the message. */
+    int n = esp_websocket_client_send_text(ws, text, (int)len,
+                                           pdMS_TO_TICKS(FW_WS_SEND_TIMEOUT_MS));
+    bool ok = (n == (int)len);
+    if (!ok) t->tx_partial++;
     xSemaphoreGive((SemaphoreHandle_t)t->ws_lock);
     return ok;
 }
@@ -322,7 +322,14 @@ void fb_fw_transport_init(fb_fw_transport_t *t, const char *base_url,
     size_t n = strlen(t->base_url);
     while (n && t->base_url[n - 1] == '/') t->base_url[--n] = '\0';
     t->app = app;
-    fb_ws_reasm_init(&t->rx);
+    t->rx_storage = (char *)heap_caps_malloc(FB_WS_REASM_MAX,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!t->rx_storage)
+        t->rx_storage = (char *)malloc(FB_WS_REASM_MAX);
+    if (!fb_ws_reasm_init(&t->rx, t->rx_storage, FB_WS_REASM_MAX)) {
+        ESP_LOGE(TAG, "WS reassembly storage unavailable; inbound WS disabled");
+        fb_ws_reasm_init_null(&t->rx);
+    }
     t->ws_lock = xSemaphoreCreateMutex();
 }
 

@@ -28,8 +28,10 @@ typedef struct {
     fb_app_t *app;          /* event sink owner (inbound dispatch) */
     bool ws_connected;
     uint32_t tx_partial;    /* sends that needed multiple chunks */
-    /* Fragment reassembly state (WS task-owned) — shared module. */
+    /* Fragment reassembly state (WS task-owned) — shared module.
+     * rx_storage is heap/PSRAM-backed (never a second static 96 KiB). */
     fb_ws_reasm_t rx;
+    char *rx_storage;
 } fb_fw_transport_t;
 
 /* Build fb_client_transport_t callbacks bound to `t` (not started). */

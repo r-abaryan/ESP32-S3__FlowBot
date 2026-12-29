@@ -33,7 +33,8 @@ typedef void (*fb_ws_complete_fn)(void *ctx, int opcode, const char *data,
                                   size_t len);
 
 typedef struct {
-    char buf[FB_WS_REASM_MAX];
+    char *buf;             /* caller-owned storage (PSRAM on device) */
+    size_t buf_cap;
     size_t len;            /* bytes reassembled so far (== expected_len when validated so far) */
     size_t expected_len;   /* payload_len of the current logical message; 0 = unknown */
     size_t expected_at_ms; /* deadline bookkeeping left to caller */
@@ -48,7 +49,10 @@ typedef struct {
     char last_error[FB_WS_REASM_ERROR_MAX];
 } fb_ws_reasm_t;
 
-void fb_ws_reasm_init(fb_ws_reasm_t *r);
+/* Bind caller-owned storage (size FB_WS_REASM_MAX). Returns false if
+ * storage is NULL/too small; feed() then rejects everything safely. */
+bool fb_ws_reasm_init(fb_ws_reasm_t *r, char *storage, size_t cap);
+void fb_ws_reasm_init_null(fb_ws_reasm_t *r);
 void fb_ws_reasm_reset(fb_ws_reasm_t *r);
 /* Feed one transport chunk.
  * opcode: wire opcode (0x1/0x2 opening, 0x0 continuation, other=control)

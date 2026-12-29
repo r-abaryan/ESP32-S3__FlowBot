@@ -13,7 +13,14 @@ static void fail_msg(fb_ws_reasm_t *r) {
     r->in_progress = false; r->protocol_fin = false;
 }
 
-void fb_ws_reasm_init(fb_ws_reasm_t *r) { if (r) memset(r, 0, sizeof(*r)); }
+void fb_ws_reasm_init_null(fb_ws_reasm_t *r) { if (r) memset(r, 0, sizeof(*r)); }
+bool fb_ws_reasm_init(fb_ws_reasm_t *r, char *storage, size_t cap) {
+    if (!r) return false;
+    memset(r, 0, sizeof(*r));
+    if (!storage || cap < FB_WS_REASM_MAX) return false;
+    r->buf = storage; r->buf_cap = cap;
+    return true;
+}
 void fb_ws_reasm_reset(fb_ws_reasm_t *r) {
     if (!r) return;
     r->len = 0; r->expected_len = 0; r->have_expected = false;
@@ -23,7 +30,7 @@ void fb_ws_reasm_reset(fb_ws_reasm_t *r) {
 void fb_ws_reasm_feed(fb_ws_reasm_t *r, int opcode, const uint8_t *data,
                       size_t len, size_t poff, size_t plen, int fin,
                       fb_ws_complete_fn cb, void *ctx) {
-    if (!r) return;
+    if (!r || !r->buf) return;
     const bool off_known = poff != SIZE_MAX;
     const bool plen_known = plen != SIZE_MAX;
     if (off_known && plen_known && poff > plen) { set_err(r, "offset>len"); fail_msg(r); return; }
@@ -32,7 +39,7 @@ void fb_ws_reasm_feed(fb_ws_reasm_t *r, int opcode, const uint8_t *data,
     }
     if (opcode == 0x1 || opcode == 0x2) {
         if (r->in_progress) { set_err(r, "interleaved"); fail_msg(r); }
-        memset(r->buf, 0, sizeof(r->buf));
+        if (r->buf && r->buf_cap) memset(r->buf, 0, r->buf_cap);
         r->opcode = opcode; r->len = 0; r->in_progress = true;
         r->have_expected = plen_known; r->expected_len = plen_known ? plen : 0;
         r->protocol_fin = fin != 0;
@@ -69,7 +76,7 @@ void fb_ws_reasm_feed(fb_ws_reasm_t *r, int opcode, const uint8_t *data,
     if (r->have_expected && r->len != r->expected_len) {
         set_err(r, "truncated"); fail_msg(r); return;
     }
-    r->buf[r->len < FB_WS_REASM_MAX ? r->len : FB_WS_REASM_MAX - 1] = '\0';
+    r->buf[r->len < r->buf_cap ? r->len : r->buf_cap - 1] = '\0';
     int op = r->opcode;
     char *msg = r->buf; size_t mlen = r->len;
     r->rx_completed++;

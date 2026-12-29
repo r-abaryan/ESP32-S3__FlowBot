@@ -9,7 +9,7 @@ static char got[8192]; static int got_op, got_calls;
 static void sink(void *ctx,int op,const char*d,size_t n){(void)ctx;got_op=op;got_calls++;memcpy(got,d,n<sizeof(got)-1?n:sizeof(got)-1);got[n<sizeof(got)-1?n:sizeof(got)-1]='\0';}
 static void feed_str(fb_ws_reasm_t*r,int op,const char*s,size_t off,size_t plen,int fin){fb_ws_reasm_feed(r,op,(const uint8_t*)s,strlen(s),off,plen,fin,sink,NULL);}
 int main(void){
- fb_ws_reasm_t r; fb_ws_reasm_init(&r);
+ fb_ws_reasm_t r; static char storage[FB_WS_REASM_MAX]; CHECK(fb_ws_reasm_init(&r, storage, sizeof(storage)),"init binds storage");
  const char *msg="{\"hello\":\"world\"}"; size_t L=strlen(msg);
  /* 1. single chunk, offset/len known */
  got_calls=0; feed_str(&r,1,msg,0,L,1); CHECK(got_calls==1&&strcmp(got,msg)==0,"single known-offset chunk");

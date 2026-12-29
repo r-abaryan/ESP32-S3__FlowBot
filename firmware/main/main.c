@@ -62,7 +62,8 @@ static const char *TAG = "flowbot";
 /* --- Statics: app/board are large; keep off task stacks. PSRAM-backed
  * where the allocator allows (MALLOC_CAP_SPIRAM once PSRAM is up). --- */
 static fb_board_t s_board;
-static fb_app_t s_app;
+static fb_app_t *s_app_ptr; /* PSRAM-backed (see app_main) */
+#define s_app (*s_app_ptr)
 static fb_client_t s_client;
 static fb_fw_transport_t s_fwtrans;
 static fb_lvgl_view_t s_view;
@@ -577,6 +578,21 @@ void app_main(void) {
     fb_config_t config;
     fb_config_default(&config);
 
+    /* heap_caps_malloc does NOT zero: use calloc variant semantics via
+     * heap_caps_calloc so s_app starts zero-initialized like a static,
+     * then finish fb_app_init() BEFORE any task/callback can touch it
+     * (tasks are created at the end of app_main). No field of s_app is
+     * touched by a cache-off ISR; audio samples are COPIED into/out of
+     * the playback pool (staging), never handed to DMA directly —
+     * board_drivers audio_write copies via the I2S driver. */
+    s_app_ptr = (fb_app_t *)heap_caps_calloc(1, sizeof(fb_app_t),
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_app_ptr)
+        s_app_ptr = (fb_app_t *)calloc(1, sizeof(fb_app_t));
+    if (!s_app_ptr) {
+        ESP_LOGE(TAG, "app allocation failed; halting");
+        return;
+    }
     fb_fw_transport_init(&s_fwtrans, FB_BACKEND_URL, &s_app);
     fb_client_transport_t tr;
     fb_fw_transport_fill(&s_fwtrans, &tr);

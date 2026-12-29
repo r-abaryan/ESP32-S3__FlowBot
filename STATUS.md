@@ -2,8 +2,14 @@
 
 Branch `flowbot/ca3634df/foundation`, PR #2 OPEN (not merged).
 Local: host ctest 19/19 PASS (incl. new ws_reasm suite, 12 checks).
-CI at this push is the verdict for the ESP-IDF firmware compile —
-do not read "compiles" off host syntax checks alone.
+CI at 80e6033: build-test + sanitizers PASS; firmware C compiles clean
+(1399 objects) but LINK overflowed dram0_0_seg by 254400 bytes (two
+static 96 KiB WS buffers + static fb_app_t). This push moves the WS
+reassembly storage and fb_app_t to PSRAM (validated by the attached
+GPT code analyser review, per owner instruction) and enables octal
+PSRAM in sdkconfig.defaults; link verdict = next CI run. Zero-init via
+heap_caps_calloc; s_app fully initialized before tasks start; no ISR/
+DMA-direct fields live in s_app (audio is copied through staging).
 
 ## This pass (GPT resume instructions 1-8)
 1. Portability sweep: PRIu32/PRId32 in src/app.c diag, src/device_client.c
