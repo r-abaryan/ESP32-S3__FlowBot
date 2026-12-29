@@ -1,184 +1,187 @@
-# STATUS — PR #2 resume pass (GPT consultation, 2026-12-29)
+# STATUS — FlowBot (PR #2 baseline, frozen 2026-12-29)
 
-Branch `flowbot/ca3634df/foundation`, PR #2 OPEN (not merged).
-Local: host ctest 19/19 PASS (incl. new ws_reasm suite, 12 checks).
-CI GREEN at 45486ce (runs 52529918727 push + 52529926095 PR, ALL 3 jobs):
-build-test + sanitizers + firmware (ESP-IDF v5.3.2 esp32s3) PASS.
-Failure chain this pass: ec487c7 duplicated transport block (removed,
-80e6033) -> link DRAM overflow 254400 B (moved 96 KiB WS storage +
-fb_app_t to PSRAM, d5db465) -> wifi_init BA_WIN #error (TRY_ALLOCATE_
-WIFI_LWIP raised default to 16; pinned ESP_WIFI_RX_BA_WIN=6 + static
-TX=8 per attached GPT analyser, 45486ce). Firmware artifact verified:
-app bin (1.3 MiB) + bootloader + partition table + flash_args +
-FLASHING.md + dependencies.lock (lvgl 8.3.11, websocket 1.9.0).
-Zero-init via heap_caps_calloc; s_app initialized before tasks start.
+**Branch:** `flowbot/ca3634df/foundation` · **PR:** [#2 open, not merged](https://github.com/r-abaryan/ESP32-S3__FlowBot/pull/2) ·
+**Baseline commit:** `b9a93f2` · **State:** feature development **frozen**;
+this commit is the working baseline pending final review + physical
+hardware validation. Documentation-only follow-ups (this file,
+`docs/FIRST-BOOT-HARDWARE-VALIDATION.md`, README/ROADMAP corrections)
+must not change firmware behaviour.
 
-## This pass (GPT resume instructions 1-8)
-1. Portability sweep: PRIu32/PRId32 in src/app.c diag, src/device_client.c
-   seq, simulator lifecycle, transport WSS-lost id; %u hits remaining
-   are casts to unsigned int. -Werror/format retained (IDF default).
-2. Dependencies pinned exactly: lvgl 8.3.11, esp_websocket_client 1.9.0
-   in idf_component.yml; dependencies.lock committed (CI also copies
-   it into the artifact). Dead Kconfig symbols removed
-   (ESP_WEBSOCKET_CLIENT_ENABLE_WS_PROTOCOL, NVS_ENCRYPT warnings gone).
-3. WS reassembly extracted to shared src/ws_reasm.c: transport
-   payload_offset/payload_len AND protocol FIN/continuation both
-   validated; gaps/overlaps/len-changes/truncation/orphans/interleaves
-   rejected+counted. tests/test_ws_reasm.c (12 checks) covers both
-   chunkings. Firmware ws_event feeds payload_offset/payload_len/fin.
-4. Single-owner: net task no longer writes defer_reconnect/online or
-   reads ws_connected directly — controller commands
-   (FB_APP_CMD_DEFER_RECONNECT/ONLINE_SET/WS_CONNECTED) + poll-
-   published snapshots. Diag task reads fb_app_diag_snapshot() only
-   (line+prov+persist+ws copied under app lock). Touch/capture already
-   snapshot-based.
-5. NVS encryption honesty: CONFIG_NVS_ENCRYPTION needs
-   SECURE_FLASH_ENC_ENABLED||SOC_HMAC_SUPPORTED (IDF 5.3.2) and is NOT
-   enabled; no eFuse keys yet. fbcreds_cfg partition flag retained for
-   the production provisioning milestone. NOT production-encrypted —
-   see docs/HARDWARE-BRINGUP.md. Save-then-verify + honest false on
-   failure; no plaintext fallback.
-6. Provisioning: password from esp_fill_random (32-char alphabet,
-   ~40 bits), SSID suffix is public-id only. Shown on device display
-   (caption overlay), NO LONGER logged (masked hint only). 5-min
-   window enforced in portal handlers (410 after expiry) + AP disable.
-7. Approvals: LVGL caption label visibly shows exact summary + risk
-   from the published snapshot in app_task; top-left approve /
-   top-right deny deliberate gestures; idempotent decisions.
-8. Local ESP32-S3 build: no Docker/IDF in this sandbox — the pinned
-   espressif/idf:v5.3.2 CI container is the target build. CI now
-   uploads a flash bundle (app+bootloader+partitions+flash_args+
-   FLASHING.md) and the lockfile.
+## CI (verified at `b9a93f2`)
 
-## NOT verified (unchanged honesty)
-- Firmware compile verdict = CI run at this commit (pending).
-- Nothing on physical hardware: LVGL flush/text, touch map, I2S/codec,
-  TLS certs, FPS, portal display, NVS encryption — all await ES3C28P.
-- Real FlowSynt API contract TBD (mock protocol v1 only).
+Runs [52530969308](https://github.com/r-abaryan/ESP32-S3__FlowBot/actions/runs/52530969308)
+(PR) and 52530959700 (push) — **all three jobs pass**:
 
-## Earlier history
+| Job | Result | Notes |
+|---|---|---|
+| `build-test` | PASS | host Release build, ctest 19/19 (SDL simulator on), headless stills |
+| `sanitizers` | PASS | ASan/UBSan: shared core, LVGL view, SDL adapter, mock/contract/fault suites |
+| `firmware` | PASS | ESP-IDF **v5.3.2**, target **esp32s3**; uploads `firmware-esp32s3` artifact (kept until 2027-03-29) + `face-stills` |
 
-Last updated: 2026-12-28 (PR #2 follow-up review corrections + device client/provisioning)
+The firmware failure chain that led here (each step diagnosed from the
+actual CI job log; fixes reviewed with the attached GPT code analyser
+before pushing, per owner instruction): duplicated transport block
+(`ec487c7` → dedup `80e6033`) → DRAM link overflow 254,400 B (WS
+reassembly storage + `fb_app_t` moved to PSRAM, `d5db465`) → `wifi_init.c`
+BA_WIN `#error` (`TRY_ALLOCATE_WIFI_LWIP` raises the default to 16;
+pinned `ESP_WIFI_RX_BA_WIN=6` + static TX buffers = 8, `45486ce`) →
+flash-bundle paths matched to `flash_args` (`b9a93f2`).
 
+Host ctest local (previous pass, same code): **19/19 suites pass**,
+including `voice` (66+ checks), `json_client` (30), `app_controller`
+(48), `device_client_e2e`, `lifecycle_e2e`, `screenshots`.
+Compiling in CI is **not** hardware verification — nothing below claims
+a physical run.
 
-## PR #2 follow-up corrections (2026-12-28 review, in response to owner findings)
+## Flash bundle (verified locally from the CI artifact)
 
-- SDL presentation no longer suppresses errors: `SDL_UpdateTexture` /
-  `SDL_RenderCopy` failures fail the frame (counted in `failed`, never
-  `presented`); simulator exits nonzero on rendering error. Interactive
-  smoke fails on genuine errors, skips only on demonstrably unavailable
-  dummy video driver.
-- Persistent reusable buffers: presenter allocates its RGBA staging
-  buffer once (no per-frame malloc/free); texture is
-  `SDL_PIXELFORMAT_RGBA32` (asserted in tests via `SDL_QueryTexture`).
-- Screenshot parity now gates the background too (pixels outside the
-  legacy reference foreground): background MAE + worst-pixel delta.
-- Voice priority-zero: feed copies PCM (safe caller-buffer reuse),
-  pop transfers ownership (`fb_voice_frame_dispose`), strict nonzero
-  session ids on async APIs, retired ids never reused, auto-id space
-  exhausts at UINT32_MAX (no wrap), bounded frames (<=16000 samples,
-  64 frames / 48000 queued samples), optional lock hooks with events
-  delivered after unlock, session-scoped cancel/interrupt.
-- `scripts/ppm2png.py --transparent` removes the page/head background
-  from PNG stills (alpha-keyed on corner background); CI artifacts use
-  it. SDL adapter test now runs in the ASan/UBSan sanitizers job.
-- LVGL: view test now renders real pixels through LVGL refresh and
-  byte-compares against the shared painter (32 checks, host LVGL
-  8.3.11). Firmware compiles the LVGL view (component 8.3.11).
+Downloaded artifact `firmware-esp32s3` (6.3 MiB, saved locally as
+`/workspace/flowbot-artifacts/fw-b9a93f2.zip`), unzipped and checked
+file-by-file, including parsing the partition-table binary:
 
-## Device client / provisioning / drivers (same pass, host-verified)
+```
+flash-bundle/
+  FLASHING.md
+  flash_args                      --flash_mode dio --flash_freq 80m --flash_size 16MB
+                                  0x0      bootloader/bootloader.bin
+                                  0x8000   partition_table/partition-table.bin
+                                  0x14000  ota_data_initial.bin
+                                  0x20000  flowbot_firmware.bin
+  bootloader/bootloader.bin       21,648 B
+  partition_table/partition-table.bin  3,072 B
+  ota_data_initial.bin            8,192 B
+  flowbot_firmware.bin            1,304,816 B (1,274.2 KiB / 1.244 MiB)
+```
 
-- `src/device_client.c`: protocol-v1 client over pluggable transport
-  (ESP-IDF HTTPS/WSS and POSIX HTTP share it): pairing, refresh
-  rotation (401 -> one refresh + retry), revoke wiping credentials,
-  capabilities/config/agent assignment/status, voice sessions +
-  base64 PCM over WS, approvals (HTTP+WS), notification ack, inbound
-  WS dispatch to typed events, reconnect backoff. Credential store is
-  a platform callback (NVS on device, test store on host).
-- E2E vs live mock: `device_client_e2e` (C binary via host transport,
-  36 checks) + simulator `--connect` scripted turn. ctest 14/14 local.
-- `src/provisioning.c`: Wi-Fi provisioning FSM (AP portal -> STA ->
-  pairing -> online, attempt exhaustion, factory reset) — 22 checks.
-- Firmware `board_drivers.c`: provisional ILI9341V SPI, FT6336G I2C,
-  ES8311 probe + I2S std, battery ADC behind `hal.h`.
-  **Compile-only: never run on hardware; pins/controllers per vendor
-  docs, must be verified per docs/HARDWARE-BRINGUP.md.** Firmware
-  `main.c` does not yet wire LVGL view/provisioning/client tasks.
+- Bundle copies are byte-identical to the `firmware/build/` originals
+  (SHA-256 checked for bootloader, app, partition table). The duplicate
+  top-level `bootloader.bin` in the bundle is harmless; `flash_args`
+  references `bootloader/bootloader.bin`.
+- Partition table parsed from the shipped binary (8 entries, ends
+  exactly at `0x1000000` = 16 MiB flash): `nvs` 0x9000/24 KiB,
+  `fbcreds_cfg` 0xF000/12 KiB (flagged encrypted — see Security),
+  `nvs_keys` 0x12000/4 KiB, `phy_init` 0x13000/4 KiB, `otadata` 0x14000/8 KiB,
+  `ota_0` 0x20000/4 MiB, `ota_1` 0x420000/4 MiB, `storage` 0x820000/8064 KiB.
+  All `flash_args` offsets match the table; bootloader (21,648 B) fits
+  before the 0x8000 partition table; table (3,072 B) fits its 0x3000 region.
+- `dependencies.lock` in the artifact pins ESP-IDF 5.3.2,
+  `lvgl/lvgl` **8.3.11**, `espressif/esp_websocket_client` **1.9.0**,
+  target `esp32s3`.
+- First flash: `esptool.py --chip esp32s3 erase_flash` then
+  `esptool.py --chip esp32s3 write_flash @flash_args` **from inside
+  `flash-bundle/`**. Full procedure + expected boot log:
+  `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`.
 
-## Board target
+## Firmware memory usage & headroom (static/link-time, from the shipped ELF)
 
-Provisional **LCDWIKI ES3C28P** (owner direction 2026-12-26): ESP32-S3
-N16R8, 16 MB flash, 8 MB PSRAM, 2.8" capacitive touch, native 240x320
-portrait glass used as **320x240 landscape**, integrated mic/speaker.
-Vendor-documented controllers/pins (ILI9341V SPI, FT6336G I2C, ES8311 codec
-+ SC8002B amp per vendor schematic) are recorded in
-`include/flowbot/board_es3c28p.h` / `docs/BOARD.md` as **documented, not
-physically verified**. No hardware has run this code.
+Measured from the CI-built `flowbot_firmware.elf` section headers and
+symbol table (not estimated). Runtime heap free is **not** printed by
+this build beyond the 5 s diag line; on-device figures must be recorded
+per the first-boot checklist §9.
 
-## Verified (checked, with how)
+| Region | Used | Headroom / notes |
+|---|---|---|
+| App image in flash | 1,304,816 B | OTA slot 4 MiB → **2,889,488 B free (69%)**; dual banks fit 16 MB with 8,064 KiB `storage` |
+| Internal DRAM static (`.dram0.data` 21,268 B + `.dram0.bss` 144,888 B) | 162.3 KiB occupied (0x3FC9D900–0x3FCC6210) | `_heap_start` 0x3FCC6210; span to 0x40000000 is 3,303.5 KiB — an **upper bound only** (stacks/reserved regions and the PSRAM caps split reduce usable heap; measure on device) |
+| Internal IRAM (`.iram0` text+vectors) | 102.2 KiB (0x40374000–0x4038D900) | ~25.8 KiB static headroom vs the 128 KiB IRAM region — tightest static budget; watch new ISR-path code |
+| PSRAM (target module 8 MB OPI — **mode unverified**, see Risks) | `fb_app_t` 255,440 B (249.5 KiB, `heap_caps_calloc` before tasks start) + WS reassembly storage 98,304 B (96 KiB, caller-owned) + RGB565 backing store 320×240×2 = 153,600 B | ≥ ~487 KiB fixed PSRAM residence plus task/network/audio pools; remainder measured on device. Fallback `calloc` paths exist if PSRAM allocation fails |
 
-- Host C core: `face_core` 78, `voice_core` 29, `hal_mock` 32,
-  `protocol_core` 63 (new), `edge_cases` 84 (new) checks — ctest 8/8
-  pass in a clean local rebuild (2026-12-27 review); UBSan clean
-  locally, ASan via CI sanitizers job (musl sandbox cannot link ASan).
-- Mock backend: `mock_backend` + `protocol_contract` + `fault_injection`
-  (77 checks, new) suites pass, including: Bearer-only WebSocket
-  (`?token=` → 401), refresh rotation invalidating prior access tokens,
-  revocation closing the live WebSocket, strict body validation,
-  structured errors for all methods, WS masking/fragmentation/size caps,
-  and schemas/protocol-v1.schema.json validation of live payloads.
-- Simulator: default 320x240 landscape (interactive 640x480 @2x),
-  `--scale 1..4`, `--portrait`/`--landscape`, headless stills for all 7
-  states + blink. All stills re-rendered and visually inspected
-  2026-12-27 (montage): eyes+mouth only, per-state colours/glyphs read
-  correctly; portrait/square modes + bad-arg exit codes checked.
-- Shared-presentation SDL adapter (`simulator/sdl_adapter.{h,c}`,
-  extracted from `simulator/main.c`'s in-progress work; `main.c` now
-  delegates to it): default `--renderer shared` drives the same RGB565
-  painter as the LVGL device view, `--renderer legacy` keeps the RGB888
-  reference, `--perf` reports dirty pixels, `--frames N` smoke-exits the
-  interactive loop. Screenshot tests: `sdl_adapter` C suite (151 checks:
-  parity MAE 2.58/255, dirty accounting, stills at 320x240/240x320,
-  SDL dummy-driver texture path) + `screenshots` Python E2E (135 checks:
-  stills in 3 sizes, shared-vs-legacy parity, determinism, CLI guards).
-  Local ctest 12/12 pass; UBSan clean locally, ASan via CI. Interactive
-  window itself only smoke-tested headlessly (`--frames`, dummy driver);
-  no physical display run.
-- CI (`.github/workflows/ci.yml`): host build+`ctest` (now 8 suites) +
-  headless-still artifacts; ASan/UBSan host job (now also protocol/edge/
-  fault suites); **pinned ESP-IDF v5.3.2 esp32s3 firmware compile job**
-  (`espressif/idf:v5.3.2` container) uploading `.bin/.elf/flash_args`.
-  Run 52178379254 passed all 3 jobs at `483cac7`; this review's commits
-  supersede it — read the new run as the verdict. Compiling in CI is
-  not hardware verification.
-- Board docs re-verified against the live vendor page (2026-12-27):
-  pin table matches exactly; schematic PDF identifies U5=ES8311 codec
-  + U6=SC8002B amp (documented-not-verified, `board_es3c28p.h`).
+## Security status (honest)
 
-## Implemented but NOT verified on hardware
+- **Production credential encryption: OUTSTANDING.** `fbcreds_cfg` is a
+  dedicated partition flagged `encrypted`, opened via
+  `nvs_open_from_partition()`, save-then-verify over device ID + access
+  token + refresh token, no plaintext fallback. But
+  `CONFIG_NVS_ENCRYPTION` is **not enabled** (IDF 5.3.2 requires
+  `SECURE_FLASH_ENC_ENABLED || SOC_HMAC_SUPPORTED` eFuse keys), so until
+  per-unit eFuse/flash-encryption provisioning is done and verified,
+  credentials at rest are **not** production-encrypted. Do not claim
+  otherwise. (`docs/ARCHITECTURE.md`, checklist §10.)
+- TLS verification stays enabled (CA bundle on; production transport
+  rejects plain HTTP outside the explicit development flag); Bearer
+  header only — `?token=` is rejected (401) by the mock and must be by
+  the real service too.
+- Provisioning: per-device WPA2 AP, RNG password (`esp_fill_random`,
+  32-char alphabet, ~40 bits) shown on the device display and never
+  logged (masked hint only), 5-minute window enforced (410 after
+  expiry), AP actually disabled after provisioning. SSID suffix from
+  the public MAC is acceptable (not a secret).
+- Approvals: deliberate top-left approve / top-right deny only, exact
+  summary + risk shown on screen, bound to the exact approval ID,
+  idempotent. Ordinary touches never approve.
 
-- ESP-IDF firmware (`firmware/`): shared core now includes voice + HAL
-  mock. Real display/touch/audio/power drivers, LVGL flush path, Wi-Fi,
-  TLS/WSS client, credential storage, OTA updater: not implemented yet.
-- `src/lvgl_view.c`: guarded (`FB_HAVE_LVGL`) LVGL view drawing the same
-  `fb_face_params_t` glyphs to RGB565. Not compiled in host CI (no LVGL
-  there) and not run on device; firmware does not define FB_HAVE_LVGL yet.
-- Real FlowSynt service: only the mock implements proposed protocol v1.
-  `schemas/protocol-v1.schema.json` is our proposal, not FlowSynt's API.
+## What is implemented (host-verified + CI-compiled, not hardware-run)
 
-## Not verified / not claimed
+- Shared face/engine core + RGB565 painter; LVGL 8.3.11 view
+  (lifetime-safe, dirty-region invalidation) host-tested against the
+  painter and compiled into firmware; SDL2 desktop adapter sharing the
+  same painter, strict rendering errors, persistent buffers,
+  `SDL_PIXELFORMAT_RGBA32`, background-gated screenshot tests.
+- Voice state machine: copied PCM ownership, strict nonzero session
+  IDs, retired IDs never reused, bounded frames/queues, session-scoped
+  cancel/interrupt, explicit end-of-stream (EOS) gating playback
+  completion, origin-session-tagged capture/playback buffers.
+- `src/app.c` single-owner controller: bounded command/net queues,
+  network execution off the controller thread, synchronized published
+  snapshots for display/touch/diag (the diag task reads
+  `fb_app_diag_snapshot()` only).
+- Device client (protocol v1 over HTTPS/WSS): pairing, refresh
+  rotation (401 → one refresh + retry), revoke wipes credentials,
+  capabilities/config/agent/status, voice sessions + base64 PCM,
+  approvals, notifications; bounded fragment reassembly in shared
+  `src/ws_reasm.c` validating transport `payload_offset`/`payload_len`
+  **and** protocol FIN/continuation (gaps/overlaps/interleaves rejected
+  and counted). E2E vs the mock backend (36 checks) + simulator
+  `--connect` lifecycle demo.
+- Wi-Fi provisioning FSM + portal (bounded exact form decoder,
+  full-body collection, host-tested special-character passwords).
+- Firmware `main.c`: real application path (not a scripted demo) —
+  LVGL display, touch PTT/approval gestures, provisioning, NVS
+  credential store, HTTPS/WSS transport, device-client lifecycle with
+  reconnect backoff + device jitter, mic capture task, playback task,
+  diag task, factory-reset path in the FSM. Provisional ES3C28P
+  drivers (ILI9341V SPI / FT6336G I2C / ES8311 probe+I2S / battery ADC)
+  behind `hal.h` — **compile-only, never run on hardware**.
 
-Physical ES3C28P run, panel/touch orientation mapping, audio codec/
-levels, battery ADC scaling, frame rate on device, TLS cert handling,
-and any real FlowSynt endpoint/auth/audio format.
+## Explicitly NOT verified / outstanding
 
-## Next steps (sequenced plan: docs/INTEGRATION-ROADMAP.md)
+- **Physical ES3C28P:** panel/touch orientation, codec, battery, FPS,
+  flush timing, TLS, portal display — nothing has run on the board.
+  Follow `docs/FIRST-BOOT-HARDWARE-VALIDATION.md` (vendor example
+  first), then `docs/HARDWARE-BRINGUP.md`.
+- **PSRAM mode:** `sdkconfig.defaults` enables octal PSRAM
+  (`CONFIG_SPIRAM_MODE_OCT=y`) per the target board class. If the
+  physical module is quad-mode, PSRAM init fails before app code runs —
+  first thing to check on arrival (checklist §1).
+- **Production credential encryption** (eFuse/flash-enc provisioning):
+  outstanding, see Security above.
+- **Real FlowSynt API:** mock protocol v1 only (`docs/API.md` is a
+  proposal). Base URL/auth/audio format with the platform team TBD;
+  firmware default `https://flowsynt.invalid` is a placeholder.
+- OTA updater + rollback proof on device: partitions exist; updater
+  not yet proven on hardware.
 
-1. Vendor example unmodified on physical ES3C28P; confirm pin table,
-   codec probe (ES8311?), ESP-IDF/LVGL versions — follow
-   `docs/HARDWARE-BRINGUP.md` §1–§3 before trusting our drivers.
-2. Real HAL drivers (ILI9341V SPI + FT6336G I2C + ES8311 I2S) behind
-   `include/flowbot/hal.h`; enable `FB_HAVE_LVGL`; measure FPS on glass.
-3. Transport client (HTTPS/WSS, Bearer header, refresh, backoff) against
-   the mock, then adapt to the real FlowSynt contract when approved.
-4. On-device timing: partial RGB565 flush, DMA, 30 FPS target (measured).
+## Risks / watch items
+
+1. IRAM static headroom (~25.8 KiB) — new interrupt-path code can break
+   the link without any host-test signal; keep ISR code lean.
+2. DRAM static occupancy grew enough to overflow once already
+   (254,400 B at `80e6033`); further growth must be PSRAM-resident and
+   checked against the linker output, not assumed.
+3. Octal-vs-quad PSRAM (§1 of the checklist) is a boot-or-nothing
+   config fork; resolve before first flash.
+4. No on-device heap telemetry beyond the diag line — memory headroom
+   claims in this file are link-time only until checklist §9 readings
+   exist.
+
+## Next steps (no new features until hardware pass)
+
+1. Physical ES3C28P arrives → `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`
+   §1–§2 (identity + vendor example), then flash the frozen bundle.
+2. Record boot block, FPS, flush failures, counter behaviour in this
+   file's "Verified" additions; fix board-dependent issues
+   (PSRAM mode, pin deltas, codec rates) as a separate reviewed commit.
+3. Production eFuse/flash-encryption provisioning milestone for
+   `fbcreds_cfg`; then update the Security section with evidence.
+4. Real FlowSynt contract when the platform team confirms endpoints;
+   adapt `docs/API.md`/client, keep mock as the regression oracle.

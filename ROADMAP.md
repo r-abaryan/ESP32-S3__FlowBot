@@ -1,10 +1,10 @@
 # Roadmap
 
 ## 1. Repository foundation — done (local)
-- [x] Modular structure: shared core (`include/`, `src/`), simulator, mock backend, firmware skeleton, tests
+- [x] Modular structure: shared core (`include/`, `src/`), simulator, mock backend, firmware app, tests
 - [x] `README.md`, `AGENTS.md`, `ROADMAP.md`, `STATUS.md`, `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/BOARD.md`
 - [x] GitHub Actions CI (host build + tests + headless renders) — `.github/workflows/ci.yml`
-- [ ] Push to GitHub repo once connected/confirmed; enable CI on the remote
+- [x] Pushed to GitHub on PR #2 branch `flowbot/ca3634df/foundation`; CI green at `b9a93f2` (host + sanitizers + ESP-IDF firmware). PR #2 open, **not merged** — frozen pending final review + hardware validation
 
 ## 2. Virtual FlowBot — done (host-verified), polish next
 - [x] Expressive eyes/blinking/gaze/tilt/brow/mouth; states idle, listening, thinking, speaking, approval, success, error
@@ -18,21 +18,21 @@
 ## 3. FlowSynt integration — mock done, real service pending
 - [x] Protocol v1 contract (`docs/API.md`, `protocol.h`, `schemas/protocol-v1.schema.json`) + mock backend: pairing, refresh (rotation invalidates prior access tokens), revoke (closes live WS), status, agent, capabilities/config, voice sessions/transcribe, tasks, notifications, approvals (409 on re-decide), WebSocket push; strict validation + fault-injection suite (2026-12-27 review)
 - [ ] Real FlowSynt base URL/auth/audio format with platform team (API.md open items)
-- [ ] Device HTTPS/WSS client + token refresh/reconnect (after board verification)
+- [x] Device HTTPS/WSS client + token refresh/reconnect implemented + mock-E2E tested (ESP-IDF transport compiled in CI; on-device run pending board)
 
 ## 4. Voice & touchscreen — simulated now, hardware next
 - [x] Push-to-talk simulation (hold button/Space → listening), speaking mouth from audio level + built-in cadence
-- [ ] Mic/speaker streaming, buffering, playback interruption (barge-in) — needs board audio facts
+- [x] Mic/speaker streaming, buffering, playback interruption (barge-in) implemented host-side + firmware tasks compiled (codec rates/levels pending board facts)
 - [ ] Wake-word evaluation (push-to-talk assumed for first hardware slice)
-- [ ] Touch UI: settings, pairing flow, approval Approve/Deny
+- [x] Touch UI: pairing flow + explicit approval Approve/Deny implemented (settings screen pending)
 
-## 5. Security & reliability — designed, implement on hardware pass
-- [ ] Credential storage (NVS/secure), TLS verification, token rotation
-- [ ] Watchdogs (face/net tasks), reconnect backoff
-- [ ] OTA dual-bank + rollback (partitions already defined; updater not yet implemented)
+## 5. Security & reliability — implemented in code, production proofs pending hardware
+- [x] Credential storage (dedicated `fbcreds_cfg` NVS partition, save-then-verify), TLS verification, token rotation — **production encryption outstanding** (eFuse/flash-enc provisioning milestone, see STATUS.md)
+- [x] Reconnect backoff with device jitter; watchdogs present in task design (on-device proof pending)
+- [ ] OTA dual-bank + rollback (partitions defined; updater proof on device pending)
 
-## 6. Hardware readiness — board arriving ~2026-12-25 + ~1 week
+## 6. Hardware readiness — board pending arrival (see FIRST-BOOT checklist)
 - [x] ES3C28P vendor-documented profile recorded (`docs/BOARD.md`, `board_es3c28p.h`); simulator defaults 320x240 landscape, `--portrait` = native 240x320; vendor page re-verified + schematic codec (ES8311/U5, SC8002B/U6) recorded 2026-12-27 (`docs/REVIEW-2026-12-27.md`, `docs/HARDWARE-BRINGUP.md`)
 - [ ] On arrival: follow `docs/HARDWARE-BRINGUP.md` §1–§3; run vendor display/touch/audio example unmodified
-- [x] `fb_display`/`fb_touch`/`fb_audio`/`fb_power` interfaces + mock drivers (`hal.h`/`hal_mock.c`); ESP-IDF pinned v5.3.2 in CI. Real drivers + LVGL pin pending physical board
+- [x] `fb_display`/`fb_touch`/`fb_audio`/`fb_power` interfaces + mock drivers (`hal.h`/`hal_mock.c`); ESP-IDF v5.3.2 + LVGL 8.3.11 pinned in CI with verified flash bundle. Provisional real drivers compiled — **on-device verification pending physical board** (see `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`)
 - [ ] First on-device face at 30-60 FPS; then voice path end-to-end against mock, then real FlowSynt
