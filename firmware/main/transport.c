@@ -363,9 +363,9 @@ bool fb_fw_ws_start(fb_fw_transport_t *t, const char *access_token) {
 #endif
         } else
             break;
-        char auth[FB_CLIENT_TOKEN_MAX + 16];
-        if (snprintf(auth, sizeof(auth), "Bearer %s", access_token) >=
-            (int)sizeof(auth))
+        char auth[FB_CLIENT_TOKEN_MAX + 32];
+        if (snprintf(auth, sizeof(auth), "Authorization: Bearer %s",
+                     access_token) >= (int)sizeof(auth))
             break; /* never truncate credentials */
         esp_websocket_client_config_t cfg = {
             .uri = ws_url,
@@ -380,12 +380,9 @@ bool fb_fw_ws_start(fb_fw_transport_t *t, const char *access_token) {
         esp_websocket_client_handle_t ws = (esp_websocket_client_handle_t)t->ws;
         esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, ws_event, t);
         /* Bearer header at handshake (never ?token= in the URL).
-         * Component 1.9 API: headers are set as a name/value array. */
-        const esp_websocket_header_t hdrs[] = {
-            {"Authorization", auth},
-        };
-        if (esp_websocket_client_set_headers(ws, hdrs,
-                                             sizeof(hdrs) / sizeof(hdrs[0])) != ESP_OK)
+         * Component 1.9 API: esp_websocket_client_set_headers(handle,
+         * const char *headers) takes raw header lines. */
+        if (esp_websocket_client_set_headers(ws, auth) != ESP_OK)
             break;
         started = esp_websocket_client_start(ws) == ESP_OK;
     } while (0);
