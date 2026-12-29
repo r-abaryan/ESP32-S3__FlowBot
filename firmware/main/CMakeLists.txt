@@ -17,6 +17,7 @@ idf_component_register(
         "../../src/device_client.c"
         "../../src/json_min.c"
         "../../src/app.c"
+        "../../src/form_decode.c"
     INCLUDE_DIRS
         "."
         "../../include"
@@ -32,6 +33,7 @@ idf_component_register(
         esp_adc
         esp_http_client
         esp_websocket_client
+        esp_crt_bundle
         esp_http_server
         mbedtls
         heap

@@ -1,4 +1,76 @@
-# STATUS — final hardware-independent integration pass (2026-12-28, local)
+# STATUS — GPT-sol PR#2 review response (2026-12-29, local + pending CI)
+
+Addresses all 8 P0 + 8 P1 findings from the GPT-sol review of 94cc380
+(posted on PR #2). Verified locally: host ctest 18/18 (SDL build incl.
+screenshots + lifecycle_e2e), app_controller 48 checks, form_decode suite.
+CI (build-test + sanitizers + firmware compile) pending this push.
+
+## P0 fixes
+1. HTTP transport: method mapped to esp_http_client_method_t enum;
+   explicit open/write/fetch_headers/read lifecycle (never perform+read);
+   bounded collection with overflow detection.
+2. Networking never blocks the controller: fb_app_poll only ENQUEUES
+   fb_netreq_t items; a dedicated worker (firmware net task / host
+   fb_app_net_worker_step) executes transport and posts results back.
+3. Single-owner restored: playback completion, network results, capture,
+   and link state all enter via FB_APP_CMD_* queues applied in poll;
+   display/touch read only the published snapshot (snap_* fields).
+4. Playback completion requires explicit session-scoped
+   voice.response_complete (EOS) AND a drained, actually-written pool;
+   starvation counts underruns, never completes. Mock sends EOS.
+5. Upload honesty: worker-confirmed sends only advance counters;
+   failures count upload_failed_frames, fail the turn visibly, and are
+   retried boundedly; per-frame seq on voice.audio.
+6. WS receive reassembles fragments (opcode/offset/fin) into a bounded
+   96 KiB buffer before parsing; oversized/interleaved dropped+counted.
+7. Approval: deliberate gesture zones only (top-left approve / top-right
+   deny against the published snapshot+summary). Ordinary touch never
+   authorizes. Decisions bind to the exact approval ID, idempotent.
+8. Provisioning: unique per-device WPA2 AP (FlowBot-XXXX + derived
+   password), 5-minute window, AP actually disabled on stop
+   (WIFI_MODE_STA/NULL), never open.
+
+## P1 fixes
+9. NVS: dedicated encrypted fbcreds_cfg partition via
+   nvs_open_from_partition; save-then-verify checks ALL THREE fields;
+   erase/commit failures propagate (logged + false upward where the
+   callback contract allows).
+10. WS sync: send mutex acquisition checked, partial sends looped,
+    lifecycle serialised, disable_auto_reconnect=true (controller owns
+    reconnect with device-seeded backoff).
+11. Display: DMA-capable INTERNAL flush buffer; blocking SPI transmit
+    completes before lv_disp_flush_ready; failures counted; display
+    task gated on successful init (headless otherwise, logged).
+12. PTT edges: every press resolves its region; release is must-deliver
+    with bounded retry re-post until accepted.
+13. Capture/playback origin-session tags on every buffer; stale chunks
+    rejected post-cancel/interrupt; in-flight slots never reused.
+14. Capture streams continuously during recording (not only at release);
+    30 s communicated recording limit; playback overflow/underrun
+    metrics recorded, overflow drops counted (never silent truncation
+    of the response contract — excess is counted + surfaced).
+15. Form decode: shared bounded standards-compliant decoder
+    (src/form_decode.c, exact keys, %XX validation, overflow rejected);
+    full-body collection loop in the portal handler.
+16. Production transport rejects http:// (FB_ALLOW_INSECURE_TRANSPORT
+    build flag for mock/dev only); Authorization header length checked,
+    credentials never silently truncated.
+
+## Regression coverage added
+- test_app.c rewritten (48 checks): worker discipline, EOS gating,
+  delayed chunks, failed upload, stale origins, snapshot, queue-routed
+  completion, interrupt.
+- test_form_decode.c: special-character passwords round-trip; malformed
+  escapes and overflow rejected.
+- simulator --lifecycle: real upload via worker + EOS completion
+  (6400 samples to HAL mock, PASS).
+
+## NOT verified (unchanged honesty)
+- ESP-IDF firmware compile of the rewritten transport/main/portal is
+  CI's verdict (pending). Nothing has run on hardware: LVGL flush,
+  touch map, I2S/codec, TLS certs, FPS all await the physical ES3C28P.
+- Real FlowSynt API contract TBD (mock protocol v1 only).
+
 
 - Voice: snapshot-under-lock event flush (no post-unlock mutation), preallocated
   PCM pool (640-sample slots, no per-frame malloc), retired-ID ring (64) +

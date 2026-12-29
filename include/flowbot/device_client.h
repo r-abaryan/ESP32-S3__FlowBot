@@ -79,6 +79,7 @@ typedef enum {
     FB_CLIENT_EV_ERROR,
     FB_CLIENT_EV_VOICE_READY,
     FB_CLIENT_EV_VOICE_RESPONSE_AUDIO, /* decoded PCM ready to buffer/play */
+    FB_CLIENT_EV_VOICE_RESPONSE_COMPLETE, /* explicit end-of-stream for session */
 } fb_client_event_kind_t;
 
 /* Decoded response-audio payload carried by EV_VOICE_RESPONSE_AUDIO.
@@ -90,6 +91,7 @@ typedef struct {
     size_t count;        /* samples */
     uint32_t sample_rate_hz;
     uint8_t channels;
+    uint32_t seq;              /* backend chunk sequence (0 = unsequenced) */
 } fb_client_audio_view_t;
 
 typedef struct {
@@ -136,6 +138,7 @@ typedef struct {
      * controller enables this at bind time. */
     bool enforce_sessions;
     uint32_t persist_failures;     /* creds_store reported failures */
+    uint32_t upload_seq_next;      /* voice.audio seq counter (per session) */
 } fb_client_t;
 
 void fb_client_init(fb_client_t *c, const char *base_url,

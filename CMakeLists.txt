@@ -17,7 +17,7 @@ endif()
 
 # Shared, hardware-independent animation/rendering core.
 # The ESP32-S3 firmware compiles src/face.c unchanged (see firmware/).
-add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/provisioning.c src/json_min.c src/app.c)
+add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/provisioning.c src/json_min.c src/app.c src/form_decode.c)
 target_include_directories(flowbot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_library(MATH_LIBRARY m)
 if(MATH_LIBRARY)
@@ -112,6 +112,9 @@ if(FLOWBOT_BUILD_TESTS)
     add_executable(flowbot_app_tests tests/test_app.c)
     target_link_libraries(flowbot_app_tests PRIVATE flowbot_core)
     add_test(NAME app_controller COMMAND flowbot_app_tests)
+    add_executable(flowbot_form_tests tests/test_form_decode.c)
+    target_link_libraries(flowbot_form_tests PRIVATE flowbot_core)
+    add_test(NAME form_decode COMMAND flowbot_form_tests)
     add_executable(flowbot_edge_tests tests/test_edge.c)
     target_link_libraries(flowbot_edge_tests PRIVATE flowbot_core)
     add_test(NAME edge_cases COMMAND flowbot_edge_tests)

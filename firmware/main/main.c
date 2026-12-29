@@ -72,10 +72,16 @@ static lv_disp_drv_t s_disp_drv;
 static SemaphoreHandle_t s_lvgl_lock;
 static volatile bool s_net_up;
 static volatile bool s_factory_reset_requested;
+static uint32_t s_flush_failures;
+static bool s_display_ready;
+/* Published face snapshot for stations that must not read live app state
+ * (display task currently runs in app_task; kept for the proven path). */
+static fb_face_params_t s_snap_params;
+static fb_config_t s_snap_config;
 
 /* Bounded inter-task command queue into the app controller. */
 typedef enum { FW_CMD_PTT_DOWN, FW_CMD_PTT_UP, FW_CMD_APPROVE, FW_CMD_DENY,
-               FW_CMD_ACK, FW_CMD_DIAG } fw_cmd_t;
+               FW_CMD_ACK, FW_CMD_DIAG, FW_CMD_NET_DISCONNECTED } fw_cmd_t;
 static QueueHandle_t s_cmdq;
 /* Portal submissions: httpd task -> net task (sole fb_prov_t owner). */
 typedef struct { char ssid[64]; char pass[128]; char code[64]; } fw_portal_sub_t;
@@ -86,14 +92,28 @@ static void post_cmd(fw_cmd_t c) {
     if (s_cmdq) (void)xQueueSend(s_cmdq, &c, 0);
 }
 
+/* Network worker seam (P0-2): the controller enqueues COPIED requests;
+ * the net task drains them through fb_app_net_worker_step(). */
+static QueueHandle_t s_netq;
+static bool fw_net_enqueue(void *ctx, const fb_netreq_t *req) {
+    (void)ctx;
+    if (!s_netq || !req) return false;
+    return xQueueSend(s_netq, req, 0) == pdTRUE;
+}
+
 /* ================= LVGL display ================= */
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
                      lv_color_t *color_p) {
     int w = area->x2 - area->x1 + 1;
     int h = area->y2 - area->y1 + 1;
-    if (s_board.display_ok && color_p)
-        (void)fb_board_flush_area(&s_board, area->x1, area->y1, area->x2,
-                                  area->y2, (const uint16_t *)color_p);
+    /* fb_board_flush_area is a blocking spi_device_transmit: the
+     * transfer HAS finished when it returns, so ready is honest. A
+     * failed transfer is counted, never hidden (P1-11). */
+    if (s_board.display_ok && color_p) {
+        if (!fb_board_flush_area(&s_board, area->x1, area->y1, area->x2,
+                                 area->y2, (const uint16_t *)color_p))
+            s_flush_failures++;
+    }
     (void)w; (void)h;
     lv_disp_flush_ready(drv);
 }
@@ -103,14 +123,20 @@ static void lvgl_init(void) {
                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_pixels)
         s_pixels = malloc(FB_PIXELS_CAP * sizeof(uint16_t));
+    /* P1-11: the LVGL->SPI flush buffer must be DMA-capable INTERNAL
+     * memory (PSRAM buffers are not DMA-reachable by the SPI peripheral
+     * on every path). The RGB565 backing store may live in PSRAM (the
+     * painter only reads it); the flush staging buffer cannot. */
     s_flush_buf = heap_caps_malloc(FB_BOARD_DISPLAY_LOGICAL_W * LVGL_FLUSH_ROWS *
                                        sizeof(uint16_t),
-                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                   MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!s_flush_buf)
         s_flush_buf = malloc(FB_BOARD_DISPLAY_LOGICAL_W * LVGL_FLUSH_ROWS *
                              sizeof(uint16_t));
     if (!s_pixels || !s_flush_buf) {
-        ESP_LOGE(TAG, "framebuffer alloc failed");
+        ESP_LOGE(TAG, "framebuffer alloc failed; display task will not start");
+        s_pixels = NULL;
+        s_flush_buf = NULL;
         return;
     }
     memset(s_pixels, 0, FB_PIXELS_CAP * sizeof(uint16_t));
@@ -135,11 +161,23 @@ static void lvgl_init(void) {
 
 /* Touch input device: reads HAL, maps to LVGL pointer. Hold-to-talk is
  * derived in the touch task from pressed edges (LVGL indev also fires). */
-static bool s_ptt_down;
+/* Touch task (P0-7/P1-12): reads ONLY the published app snapshot for
+ * decisions, tracks pressed/released edges for EVERY region, and never
+ * lets an approval ride on a generic tap. Approval requires a deliberate
+ * two-zone gesture: top-left quadrant = APPROVE (with summary showing),
+ * top-right quadrant = DENY. PTT is the bottom strip. Every press edge
+ * posts exactly one DOWN (region-correct); every release while PTT was
+ * down posts UP. Release commands go through a depth-1 "must deliver"
+ * retry so queue saturation cannot silently swallow a PTT release
+ * (the retry loop re-posts until accepted or a fresh press occurs). */
 static void touch_task(void *arg) {
     (void)arg;
     bool was = false;
-    const int PTT_Y = 200; /* bottom strip on 240-tall logical display */
+    bool ptt_held = false;
+    bool ptt_up_pending = false;
+    const int PTT_Y = 200;   /* bottom strip on 240-tall logical display */
+    const int APPROVE_X = 60; /* top-left quadrant */
+    const int DENY_X = 180;   /* top-right quadrant */
     while (1) {
         int x = 0, y = 0;
         bool pressed = false;
@@ -148,13 +186,35 @@ static void touch_task(void *arg) {
             r = s_board.hal.touch.read(s_board.hal.touch.ctx, &x, &y, &pressed);
         if (r == FB_HAL_OK) {
             if (pressed && !was) {
-                if (y >= PTT_Y) { s_ptt_down = true; post_cmd(FW_CMD_PTT_DOWN); }
-                else if (s_app.pending_approval[0]) post_cmd(FW_CMD_APPROVE);
-                else post_cmd(FW_CMD_PTT_DOWN);
-            } else if (!pressed && was && s_ptt_down) {
-                s_ptt_down = false; post_cmd(FW_CMD_PTT_UP);
+                /* Fresh press edge: resolve region against the SNAPSHOT. */
+                ptt_up_pending = false;
+                if (y >= PTT_Y) {
+                    ptt_held = true;
+                    (void)xQueueSend(s_cmdq, &(fw_cmd_t){FW_CMD_PTT_DOWN}, 0);
+                } else if (s_app.snap_is_approval && x < APPROVE_X) {
+                    ESP_LOGW(TAG, "approval APPROVE gesture (id=%s)",
+                             s_app.snap_approval_id);
+                    post_cmd(FW_CMD_APPROVE);
+                } else if (s_app.snap_is_approval && x >= DENY_X) {
+                    ESP_LOGW(TAG, "approval DENY gesture (id=%s)",
+                             s_app.snap_approval_id);
+                    post_cmd(FW_CMD_DENY);
+                }
+                /* Any other touch: intentionally NO command. An ordinary
+                 * touch never authorizes an agent action (P0-7). */
+            } else if (!pressed && was) {
+                if (ptt_held) {
+                    ptt_held = false;
+                    /* Must-deliver release (P1-12): retry next ticks. */
+                    ptt_up_pending = true;
+                }
             }
             was = pressed;
+        }
+        if (ptt_up_pending) {
+            fw_cmd_t up = FW_CMD_PTT_UP;
+            if (xQueueSend(s_cmdq, &up, 0) == pdTRUE) ptt_up_pending = false;
+            /* else: keep retrying; a fresh press clears the pending flag */
         }
         vTaskDelay(pdMS_TO_TICKS(30));
     }
@@ -165,14 +225,20 @@ static void capture_task(void *arg) {
     (void)arg;
     static int16_t buf[FB_APP_CAPTURE_SLOT_SAMPLES];
     while (1) {
-        if (s_app.voice.capturing && s_board.audio_ok &&
+        if (s_app.snap_recording && s_board.audio_ok &&
             s_board.hal.audio.read_pcm) {
             size_t got = 0;
             if (s_board.hal.audio.read_pcm(s_board.hal.audio.ctx, buf,
                                            FB_APP_CAPTURE_SLOT_SAMPLES, &got) ==
                     FB_HAL_OK && got > 0) {
-                /* fb_app_capture_feed copies into the staging ring. */
-                (void)fb_app_capture_feed(&s_app, buf, got);
+                /* Tagged with the ORIGIN session (read under the app
+                 * lock so it matches the buffer just captured). */
+                uint32_t origin = 0;
+                if (s_app_lock && xSemaphoreTake(s_app_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
+                    origin = fb_voice_session_id(&s_app.voice);
+                    xSemaphoreGive(s_app_lock);
+                }
+                (void)fb_app_capture_feed_tagged(&s_app, buf, got, origin);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -185,11 +251,14 @@ static void playback_task(void *arg) {
         const int16_t *pcm = NULL;
         size_t n = 0;
         if (!s_app.external_playback) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
-        if (fb_app_playback_claim(&s_app, &pcm, &n) && s_board.audio_ok &&
-            s_board.hal.audio.write_pcm) {
+        uint32_t pb_session = 0;
+        if (fb_app_playback_claim(&s_app, &pcm, &n, &pb_session) &&
+            s_board.audio_ok && s_board.hal.audio.write_pcm) {
             bool ok = s_board.hal.audio.write_pcm(s_board.hal.audio.ctx, pcm, n) ==
                       FB_HAL_OK;
-            fb_app_playback_done_claimed(&s_app, ok);
+            /* Completion reaches voice state ONLY via the controller
+             * queue (single owner, P0-3). */
+            fb_app_playback_done_via_queue(&s_app, ok);
         } else {
             vTaskDelay(pdMS_TO_TICKS(5));
         }
@@ -210,6 +279,9 @@ static void app_task(void *arg) {
             case FW_CMD_DENY: (void)fb_app_deny(&s_app); break;
             case FW_CMD_ACK: { fb_app_cmd_t a; memset(&a,0,sizeof(a)); a.kind=FB_APP_CMD_ACK_NOTIFICATION; (void)fb_app_post(&s_app,&a); break; }
             case FW_CMD_DIAG: { fb_app_cmd_t a; memset(&a,0,sizeof(a)); a.kind=FB_APP_CMD_DIAG_TOGGLE; (void)fb_app_post(&s_app,&a); break; }
+            case FW_CMD_NET_DISCONNECTED:
+                fb_prov_handle(&s_app.prov, FB_PROV_EV_DISCONNECTED, NULL, NULL, NULL);
+                break;
             }
         }
         int64_t now_us = esp_timer_get_time();
@@ -220,8 +292,14 @@ static void app_task(void *arg) {
         }
         last_us = now_us;
         fb_app_poll(&s_app, (uint64_t)(now_us / 1000), dt);
-        if (s_lvgl_lock && xSemaphoreTake(s_lvgl_lock, 0) == pdTRUE) {
-            fb_lvgl_view_update(&s_view, &s_app.face.params, &s_app.face.config);
+        /* Publish-then-render: copy the controller's current frame
+         * inputs into the snapshot statics, then render from the copy
+         * so the view never races poll()'s face update. */
+        s_snap_params = s_app.face.params;
+        s_snap_config = s_app.face.config;
+        if (s_display_ready && s_lvgl_lock &&
+            xSemaphoreTake(s_lvgl_lock, 0) == pdTRUE) {
+            fb_lvgl_view_update(&s_view, &s_snap_params, &s_snap_config);
             lv_timer_handler();
             xSemaphoreGive(s_lvgl_lock);
         }
@@ -248,8 +326,11 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_net_up = false;
-        fb_app_set_net_connected(&s_app, false);
-        fb_prov_handle(&s_app.prov, FB_PROV_EV_DISCONNECTED, NULL, NULL, NULL);
+        fb_app_set_net_connected_cmd(&s_app, false);
+        /* FSM event still applied by the net task (sole prov owner);
+         * the disconnect edge is queued for it. */
+        { fw_cmd_t d = FW_CMD_NET_DISCONNECTED;
+          if (s_cmdq) (void)xQueueSend(s_cmdq, &d, 0); }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         s_net_up = true;
         xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
@@ -284,6 +365,43 @@ static void net_task(void *arg) {
     (void)arg;
     /* Drain provisioning commands produced by boot/portal/wifi events. */
     while (1) {
+        /* Network worker (sole transport executor): run queued app
+         * requests; results re-enter the controller as commands. */
+        if (s_netq) {
+            fb_netreq_t nreq;
+            while (xQueueReceive(s_netq, &nreq, 0) == pdTRUE) {
+                fb_client_result_t r = FB_CLIENT_ERR_INVALID;
+                switch (nreq.kind) {
+                case FB_NETREQ_CREATE_SESSION:
+                    r = fb_client_create_voice_session(&s_client, "en");
+                    break;
+                case FB_NETREQ_VOICE_START:
+                    r = fb_client_voice_start(&s_client, nreq.sid[0] ? nreq.sid : NULL);
+                    break;
+                case FB_NETREQ_VOICE_AUDIO:
+                    r = nreq.count ? fb_client_voice_feed_audio(&s_client, nreq.pcm, nreq.count)
+                                   : FB_CLIENT_ERR_INVALID;
+                    break;
+                case FB_NETREQ_VOICE_END:
+                    r = fb_client_voice_end(&s_client);
+                    break;
+                case FB_NETREQ_APPROVAL_HTTP:
+                    r = fb_client_decide_approval_http(&s_client, nreq.id, nreq.text);
+                    break;
+                case FB_NETREQ_ACK_NOTIFICATION:
+                    r = fb_client_ack_notification(&s_client, nreq.id);
+                    break;
+                case FB_NETREQ_POST_STATUS:
+                    r = fb_client_post_status(&s_client, nreq.text[0] ? nreq.text : "idle", -1, FB_FIRMWARE_VERSION);
+                    break;
+                case FB_NETREQ_GET_CONFIG:
+                    r = fb_client_get_config(&s_client);
+                    break;
+                default: break;
+                }
+                fb_app_net_post_result(&s_app, &nreq, r == FB_CLIENT_OK);
+            }
+        }
         fw_portal_sub_t sub;
         while (xQueueReceive(s_portalq, &sub, 0) == pdTRUE) {
             fb_prov_handle(&s_app.prov, FB_PROV_EV_PORTAL_SUBMIT, sub.ssid,
@@ -350,7 +468,7 @@ static void net_task(void *arg) {
             if (s_net_up) {
                 fb_prov_handle(&s_app.prov, FB_PROV_EV_STA_CONNECTED,
                                NULL, NULL, NULL);
-                fb_app_set_net_connected(&s_app, true);
+                fb_app_set_net_connected_cmd(&s_app, true);
                 s_app.defer_reconnect = false;
                 if (!s_client.paired) {
                     char d[96], a[160], r[160];
@@ -370,7 +488,7 @@ static void net_task(void *arg) {
             }
         }
         if (s_app.prov.state == FB_PROV_ONLINE && s_client.paired) {
-            fb_app_set_net_connected(&s_app, s_net_up);
+            fb_app_set_net_connected_cmd(&s_app, s_net_up);
             s_app.defer_reconnect = false;
             if (!s_fwtrans.ws_connected)
                 (void)fb_fw_ws_start(&s_fwtrans, s_client.access_token);
@@ -431,6 +549,7 @@ void app_main(void) {
 
     s_lvgl_lock = xSemaphoreCreateMutex();
     s_cmdq = xQueueCreate(32, sizeof(fw_cmd_t));
+    s_netq = xQueueCreate(FB_APP_NET_QUEUE_LEN, sizeof(fb_netreq_t));
     s_portalq = xQueueCreate(4, sizeof(fw_portal_sub_t));
     s_app_lock = xSemaphoreCreateBinary();
     xSemaphoreGive(s_app_lock);
@@ -450,6 +569,9 @@ void app_main(void) {
     s_app.external_playback = true;
     s_app.external_capture = true;
     s_app.face.config = config;
+    /* Network worker: queue items here; the net task executes them via
+     * fb_app_net_worker_step() so poll() never blocks on transport. */
+    fb_app_set_net_worker(&s_app, fw_net_enqueue, NULL);
 
     /* Restore credentials + Wi-Fi from NVS (encrypted fbcreds partition). */
     char d[96], a[160], r[160];
@@ -479,6 +601,9 @@ void app_main(void) {
     }
 
     lvgl_init();
+    s_display_ready = s_pixels && s_flush_buf;
+    if (!s_display_ready)
+        ESP_LOGE(TAG, "display NOT ready: app task runs headless (no view)");
     /* Hardware diagnostic mode: long-press handled by touch task diag
      * toggle (bottom-right corner twice) — see diag task logging. */
 

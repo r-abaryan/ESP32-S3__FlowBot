@@ -857,8 +857,12 @@ static int run_lifecycle(const char *base_url, const char *pairing_code) {
     LCHECK(fb_client_get_agent(&c) == FB_CLIENT_OK, "agent assignment");
     printf("lifecycle: agent=%s\n", c.agent_id);
 
-    /* PTT turn through the controller capture staging ring. */
+    /* PTT turn through the controller capture staging ring. The
+     * controller NEVER does transport inline: the worker step runs the
+     * queued create-session here, exactly as the firmware net task does. */
     fb_app_ptt_down(&app);
+    fb_app_poll(&app, now += 16, 16);
+    fb_app_net_worker_step(&app);
     fb_app_poll(&app, now += 16, 16);
     LCHECK(app.voice.state == FB_VOICE_LISTENING, "ptt -> listening");
     int16_t chunk[320];
@@ -868,6 +872,9 @@ static int run_lifecycle(const char *base_url, const char *pairing_code) {
         fb_app_poll(&app, now += 20, 16);
     }
     fb_app_ptt_up(&app);
+    fb_app_poll(&app, now += 16, 16);
+    /* Upload phase runs on the worker: drain all queued requests. */
+    for (int w = 0; w < 64 && fb_app_net_worker_step(&app); w++) fb_app_poll(&app, now += 4, 16);
     fb_app_poll(&app, now += 16, 16);
     LCHECK(app.voice.state == FB_VOICE_THINKING && app.voice.submitted, "release -> submitted");
     LCHECK(app.stats.uploaded_frames > 0, "pooled capture uploaded");
@@ -896,7 +903,7 @@ static int run_lifecycle(const char *base_url, const char *pairing_code) {
                "encode reply pcm");
         snprintf(msg, sizeof(msg),
                  "{\"v\":1,\"type\":\"voice.response_audio\",\"session_id\":\"%s\","
-                 "\"audio_b64\":\"%s\",\"format\":\"pcm_s16le\","
+                 "\"seq\":1,\"audio_b64\":\"%s\",\"format\":\"pcm_s16le\","
                  "\"sample_rate_hz\":16000,\"channels\":1}",
                  c.backend_session, b64);
         LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "response_audio dispatch");
@@ -905,6 +912,11 @@ static int run_lifecycle(const char *base_url, const char *pairing_code) {
              "{\"v\":1,\"type\":\"agent.state\",\"state\":\"thinking\",\"session_id\":\"%s\"}",
              c.backend_session);
     LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "thinking dispatch");
+    /* Explicit end-of-stream: completion additionally requires this. */
+    snprintf(msg, sizeof(msg),
+             "{\"v\":1,\"type\":\"voice.response_complete\",\"session_id\":\"%s\"}",
+             c.backend_session);
+    LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "response_complete dispatch");
 
     /* Poll to completion: buffered -> first write -> playing -> drained.
      * Events are only queued until the first poll, so poll first, then

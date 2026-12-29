@@ -416,6 +416,7 @@ fb_client_result_t fb_client_create_voice_session(fb_client_t *c,
         !json_get_string(resp, "session_id", c->backend_session,
                          sizeof(c->backend_session)))
         return FB_CLIENT_ERR_PARSE;
+    if (r == FB_CLIENT_OK) c->upload_seq_next = 0; /* per-session sequence */
     return r;
 }
 
@@ -434,8 +435,10 @@ fb_client_result_t fb_client_ws_ping(fb_client_t *c) {
 
 fb_client_result_t fb_client_voice_start(fb_client_t *c, const char *sid) {
     if (!c) return FB_CLIENT_ERR_INVALID;
-    if (sid && sid[0])
+    if (sid && sid[0] && strcmp(sid, c->backend_session) != 0) {
         copy_str(c->backend_session, sizeof(c->backend_session), sid);
+        c->upload_seq_next = 0;
+    }
     char msg[256];
     snprintf(msg, sizeof(msg),
              "{\"v\":1,\"type\":\"voice.start\",\"session_id\":\"%s\"}",
@@ -462,8 +465,9 @@ fb_client_result_t fb_client_voice_feed_audio(fb_client_t *c,
     }
     snprintf(msg, b64cap + 256,
              "{\"v\":1,\"type\":\"voice.audio\",\"session_id\":\"%s\","
+             "\"seq\":%u,"
              "\"audio_b64\":\"%s\",\"format\":\"pcm_s16le\"}",
-             c->backend_session, b64);
+             c->backend_session, (unsigned)c->upload_seq_next++, b64);
     fb_client_result_t r = ws_send(c, msg);
     free(b64); free(msg);
     return r;
@@ -557,6 +561,7 @@ fb_client_result_t fb_client_handle_ws_message(fb_client_t *c,
         strcmp(type, "voice.transcript") == 0 ||
         strcmp(type, "voice.ready") == 0 ||
         strcmp(type, "voice.response_audio") == 0 ||
+        strcmp(type, "voice.response_complete") == 0 ||
         strcmp(type, "agent.state") == 0;
     if (voice_scoped && c->enforce_sessions && c->backend_session[0]) {
         if (!has_sid || strcmp(ev.session_id, c->backend_session) != 0) {
@@ -643,6 +648,14 @@ fb_client_result_t fb_client_handle_ws_message(fb_client_t *c,
         ev.audio.count = raw_len / 2u;
         ev.audio.sample_rate_hz = rate_hz;
         ev.audio.channels = 1;
+        { char sq[16];
+          if (json_get_string(json, "seq", sq, sizeof(sq)))
+              ev.audio.seq = (uint32_t)strtoul(sq, NULL, 10); }
+        copy_str(ev.id, sizeof(ev.id), ev.session_id);
+    } else if (strcmp(type, "voice.response_complete") == 0) {
+        /* Explicit session-scoped end-of-stream: the ONLY signal (with
+         * a drained pool) that permits playback completion. */
+        ev.kind = FB_CLIENT_EV_VOICE_RESPONSE_COMPLETE;
         copy_str(ev.id, sizeof(ev.id), ev.session_id);
     } else if (strcmp(type, "notification") == 0) {
         ev.kind = FB_CLIENT_EV_NOTIFICATION;

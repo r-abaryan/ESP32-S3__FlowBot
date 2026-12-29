@@ -833,10 +833,15 @@ class Handler(BaseHTTPRequestHandler):
                         int(8000 * _math.sin(2 * _math.pi * 440 * i / 16000))
                         for i in range(6400)))
                     send({"v": PROTOCOL_VERSION, "type": "voice.response_audio",
-                          "session_id": sid,
+                          "session_id": sid, "seq": 1,
                           "audio_b64": _b64.b64encode(_pcm).decode(),
                           "format": "pcm_s16le", "sample_rate_hz": 16000,
                           "channels": 1})
+                    # Explicit end-of-stream (P0-4): playback may complete
+                    # only after this arrives AND the pool has drained.
+                    send({"v": PROTOCOL_VERSION,
+                          "type": "voice.response_complete",
+                          "session_id": sid})
                     send({"v": PROTOCOL_VERSION, "type": "agent.state",
                           "state": "thinking", "session_id": sid})
                     time.sleep(0.3)
