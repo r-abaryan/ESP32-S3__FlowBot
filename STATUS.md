@@ -1,6 +1,6 @@
-# STATUS — FlowBot (PR #2 baseline, frozen 2026-12-29)
+# STATUS — FlowBot (v0.1.0-alpha baseline, frozen 2026-12-29)
 
-**Branch:** `flowbot/ca3634df/foundation` · **PR:** [#2 open, not merged](https://github.com/r-abaryan/ESP32-S3__FlowBot/pull/2) ·
+**Branch:** `flowbot/ca3634df/foundation` · **PR:** [#2 owner-approved for merge 2026-12-29](https://github.com/r-abaryan/ESP32-S3__FlowBot/pull/2) ·
 **Baseline commit:** `b9a93f2` · **State:** feature development **frozen**;
 this commit is the working baseline pending final review + physical
 hardware validation. Documentation-only follow-ups (this file,

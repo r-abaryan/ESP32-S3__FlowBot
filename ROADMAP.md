@@ -4,7 +4,7 @@
 - [x] Modular structure: shared core (`include/`, `src/`), simulator, mock backend, firmware app, tests
 - [x] `README.md`, `AGENTS.md`, `ROADMAP.md`, `STATUS.md`, `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/BOARD.md`
 - [x] GitHub Actions CI (host build + tests + headless renders) — `.github/workflows/ci.yml`
-- [x] Pushed to GitHub on PR #2 branch `flowbot/ca3634df/foundation`; CI green at `b9a93f2` (host + sanitizers + ESP-IDF firmware). PR #2 open, **not merged** — frozen pending final review + hardware validation
+- [x] Pushed to GitHub on PR #2 branch `flowbot/ca3634df/foundation`; CI green at `b9a93f2` (host + sanitizers + ESP-IDF firmware). on merge, tagged `v0.1.0-alpha` — frozen baseline; hardware validation + real FlowSynt contract outstanding
 
 ## 2. Virtual FlowBot — done (host-verified), polish next
 - [x] Expressive eyes/blinking/gaze/tilt/brow/mouth; states idle, listening, thinking, speaking, approval, success, error
