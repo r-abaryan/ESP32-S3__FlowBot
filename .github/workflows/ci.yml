@@ -91,10 +91,14 @@ jobs:
           mkdir -p ../flash-bundle
           cp build/*.bin build/flash_args ../flash-bundle/
           cp build/bootloader/*.bin ../flash-bundle/bootloader.bin 2>/dev/null || true
+          mkdir -p ../flash-bundle/partition_table ../flash-bundle/bootloader
+          cp build/bootloader/bootloader.bin ../flash-bundle/partition_table/../bootloader/bootloader.bin 2>/dev/null || true
+          cp build/partition_table/partition-table.bin ../flash-bundle/partition_table/partition-table.bin
+          cp build/bootloader/bootloader.bin ../flash-bundle/bootloader/bootloader.bin
           cat > ../flash-bundle/FLASHING.md <<'EOF2'
           # FlowBot firmware flash bundle (ESP32-S3, 16 MB)
           Requires esptool: `pip install esptool`
-          1. Build/obtain: flowbot.bin (app), bootloader.bin, partitions.bin
+          1. Bundle contains: flowbot_firmware.bin (app), bootloader/bootloader.bin, partition_table/partition-table.bin, ota_data_initial.bin, flash_args
           2. Erase (optional, first flash): `esptool.py --chip esp32s3 erase_flash`
           3. Flash using flash_args in this bundle, e.g.:
              `esptool.py --chip esp32s3 write_flash @flash_args`

@@ -2,14 +2,16 @@
 
 Branch `flowbot/ca3634df/foundation`, PR #2 OPEN (not merged).
 Local: host ctest 19/19 PASS (incl. new ws_reasm suite, 12 checks).
-CI at 80e6033: build-test + sanitizers PASS; firmware C compiles clean
-(1399 objects) but LINK overflowed dram0_0_seg by 254400 bytes (two
-static 96 KiB WS buffers + static fb_app_t). This push moves the WS
-reassembly storage and fb_app_t to PSRAM (validated by the attached
-GPT code analyser review, per owner instruction) and enables octal
-PSRAM in sdkconfig.defaults; link verdict = next CI run. Zero-init via
-heap_caps_calloc; s_app fully initialized before tasks start; no ISR/
-DMA-direct fields live in s_app (audio is copied through staging).
+CI GREEN at 45486ce (runs 52529918727 push + 52529926095 PR, ALL 3 jobs):
+build-test + sanitizers + firmware (ESP-IDF v5.3.2 esp32s3) PASS.
+Failure chain this pass: ec487c7 duplicated transport block (removed,
+80e6033) -> link DRAM overflow 254400 B (moved 96 KiB WS storage +
+fb_app_t to PSRAM, d5db465) -> wifi_init BA_WIN #error (TRY_ALLOCATE_
+WIFI_LWIP raised default to 16; pinned ESP_WIFI_RX_BA_WIN=6 + static
+TX=8 per attached GPT analyser, 45486ce). Firmware artifact verified:
+app bin (1.3 MiB) + bootloader + partition table + flash_args +
+FLASHING.md + dependencies.lock (lvgl 8.3.11, websocket 1.9.0).
+Zero-init via heap_caps_calloc; s_app initialized before tasks start.
 
 ## This pass (GPT resume instructions 1-8)
 1. Portability sweep: PRIu32/PRId32 in src/app.c diag, src/device_client.c
