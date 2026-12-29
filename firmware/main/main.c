@@ -288,7 +288,8 @@ static void app_task(void *arg) {
         uint32_t dt = 16;
         if (last_us) {
             dt = (uint32_t)((now_us - last_us) / 1000);
-            if (!dt) dt = 1; if (dt > 100) dt = 100;
+            if (!dt) dt = 1;
+            if (dt > 100) dt = 100;
         }
         last_us = now_us;
         fb_app_poll(&s_app, (uint64_t)(now_us / 1000), dt);

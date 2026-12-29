@@ -25,6 +25,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_random.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -56,49 +57,6 @@ static const char *FORM =
     "Pairing code <input name=code><br>"
     "<button>Connect</button></form>";
 
-static int hexval(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-/* Bounded application/x-www-form-urlencoded field extraction with exact
- * key matching (key must start at body start or after '&' and be followed
- * by '='). Percent-decoding validates both hex digits. Returns false on
- * malformed escape or overflow — never a silently truncated secret. */
-static bool form_field(const char *body, size_t body_len, const char *key,
-                       char *out, size_t cap) {
-    if (!out || cap == 0) return false;
-    out[0] = '\0';
-    size_t klen = strlen(key);
-    for (size_t i = 0; i + klen + 1 <= body_len; i++) {
-        if (i != 0 && body[i - 1] != '&') continue;
-        if (strncmp(body + i, key, klen) != 0 || body[i + klen] != '=')
-            continue;
-        size_t j = i + klen + 1;
-        size_t n = 0;
-        while (j < body_len && body[j] != '&') {
-            char c = body[j];
-            if (c == '+') {
-                c = ' ';
-            } else if (c == '%') {
-                if (j + 2 >= body_len) return false;
-                int h1 = hexval(body[j + 1]), h2 = hexval(body[j + 2]);
-                if (h1 < 0 || h2 < 0) return false;
-                c = (char)((h1 << 4) | h2);
-                j += 2;
-            }
-            if (n + 1 >= cap) return false; /* overflow: reject, don't truncate */
-            out[n++] = c;
-            j++;
-        }
-        out[n] = '\0';
-        return true;
-    }
-    return false; /* field absent */
-}
-
 static esp_err_t root_h(httpd_req_t *r) {
     httpd_resp_set_type(r, "text/html");
     return httpd_resp_send(r, FORM, strlen(FORM));
@@ -118,16 +76,18 @@ static esp_err_t submit_h(httpd_req_t *r) {
     }
     body[total] = '\0';
     if (total >= sizeof(body) - 1) {
-        httpd_resp_send_status(r, "413 Payload Too Large");
-        return ESP_FAIL;
+        httpd_resp_set_status(r, "413 Payload Too Large");
+        const char *m = "request too large";
+        return httpd_resp_send(r, m, strlen(m));
     }
     char ssid[64], pass[128], code[64];
     bool ok = fb_form_field(body, total, "ssid", ssid, sizeof(ssid)) &&
               fb_form_field(body, total, "password", pass, sizeof(pass));
     (void)fb_form_field(body, total, "code", code, sizeof(code));
     if (!ok) {
-        httpd_resp_send_status(r, "400 Bad Request");
-        return ESP_FAIL;
+        httpd_resp_set_status(r, "400 Bad Request");
+        const char *m = "invalid submission";
+        return httpd_resp_send(r, m, strlen(m));
     }
     if (ssid[0]) fb_fw_on_portal_submit(ssid, pass, code[0] ? code : NULL);
     httpd_resp_set_type(r, "text/html");
@@ -136,19 +96,20 @@ static esp_err_t submit_h(httpd_req_t *r) {
 }
 
 static void derive_ap_credentials(void) {
+    /* SSID suffix from the (public) MAC is fine for identification; the
+     * PASSWORD must not be derivable from public identifiers (owner
+     * review): generate it from the hardware RNG and show it on the
+     * device log/display for the person physically present. */
     uint8_t mac[6] = {0};
     if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
         memset(mac, 0xA5, sizeof(mac));
     }
-    uint32_t id = ((uint32_t)mac[3] << 24) | ((uint32_t)mac[4] << 16) |
-                  ((uint32_t)mac[5] << 8) | mac[5] ^ mac[4] ^ mac[3];
     snprintf(s_ap_ssid, sizeof(s_ap_ssid), "FlowBot-%02X%02X", mac[4], mac[5]);
     static const char alpha[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    uint32_t x = id ? id : 0x9E3779B9u;
-    for (int i = 0; i < 8; i++) {
-        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-        s_ap_password[i] = alpha[x % (sizeof(alpha) - 1)];
-    }
+    uint8_t rnd[8];
+    esp_fill_random(rnd, sizeof(rnd));
+    for (int i = 0; i < 8; i++)
+        s_ap_password[i] = alpha[rnd[i] % (sizeof(alpha) - 1)];
     s_ap_password[8] = '\0';
 }
 

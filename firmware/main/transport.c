@@ -379,8 +379,13 @@ bool fb_fw_ws_start(fb_fw_transport_t *t, const char *access_token) {
         if (!t->ws) break;
         esp_websocket_client_handle_t ws = (esp_websocket_client_handle_t)t->ws;
         esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, ws_event, t);
-        /* Bearer header at handshake (never ?token= in the URL). */
-        if (esp_websocket_client_set_header(ws, "Authorization", auth) != ESP_OK)
+        /* Bearer header at handshake (never ?token= in the URL).
+         * Component 1.9 API: headers are set as a name/value array. */
+        const esp_websocket_header_t hdrs[] = {
+            {"Authorization", auth},
+        };
+        if (esp_websocket_client_set_headers(ws, hdrs,
+                                             sizeof(hdrs) / sizeof(hdrs[0])) != ESP_OK)
             break;
         started = esp_websocket_client_start(ws) == ESP_OK;
     } while (0);
