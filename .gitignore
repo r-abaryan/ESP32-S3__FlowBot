@@ -1,0 +1,25 @@
+# Build output
+build/
+build-*/
+cmake-build-*/
+*.ppm
+
+# Python
+__pycache__/
+*.pyc
+
+# ESP-IDF
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+# firmware/dependencies.lock is committed (pinned component versions)
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Pinned LVGL sources (fetched+hash-verified at configure; see third_party/)
+third_party/lvgl-src/
