@@ -62,8 +62,14 @@ def online(text, face="idle"):
     return f"[{face}] {text} | Mock FlowBot"
 
 
-def received(server, type_):
-    return [message for message in server.flowsynt.received if message["type"] == type_]
+def received(server, type_, count):
+    """The messages of a type, once `count` have arrived: a device can show its state before the server has read them."""
+    until = time.monotonic() + 10
+    while True:
+        messages = [message for message in server.flowsynt.received if message["type"] == type_]
+        if len(messages) >= count or time.monotonic() > until:
+            return messages
+        time.sleep(0.01)
 
 
 def test_a_day(binary, folder):
@@ -77,18 +83,17 @@ def test_a_day(binary, folder):
         check(device.shows(SETUP + "That code did not work. Make a new one in FlowSynt."), "a wrong code")
         device.say(f"code {flowsynt.new_code().lower()}")
         check(device.shows(online("Ready")), "paired and online")
-        check(received(server, "hello") == [{"v": 1, "type": "hello", "board": "simulator", "firmware": "0.2.0", "battery": None}],
+        check(received(server, "hello", 1) == [{"v": 1, "type": "hello", "board": "simulator", "firmware": "0.2.0", "battery": None}],
               "it said what it is")
         check(os.stat(key_file).st_mode & 0o777 == 0o600, "only its owner can read the key's file")
 
         flowsynt.show("approval", "Waiting for you")
         check(device.shows(online("Waiting for you", "approval")), "the FlowBot waits")
         flowsynt.show("idle", "Ready")
-        device.say("button")
-        check(device.shows(online("Finished", "success")), "the button's task finished")
-        device.say("button")
-        time.sleep(0.5)
-        presses = [message["id"] for message in received(server, "button")]
+        for _ in range(2):
+            device.say("button")
+            check(device.shows(online("Finished", "success")), "the button's task finished")
+        presses = [message["id"] for message in received(server, "button", 2)]
         check(len(set(presses)) == 2, "each press has an ID of its own")
 
         flowsynt.show("thinking", "Working")

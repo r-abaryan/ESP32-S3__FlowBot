@@ -10,7 +10,8 @@
       {"code": "WDJB", "board": "ES3C28P", "firmware": "0.2.0"},
       {"code": 12345678, "board": "ES3C28P", "firmware": "0.2.0"},
       {"code": "WDJB-MJHT", "firmware": "0.2.0"},
-      {"code": "WDJB-MJHT", "board": "", "firmware": "0.2.0"}
+      {"code": "WDJB-MJHT", "board": "", "firmware": "0.2.0"},
+      {"code": "WDJB-MJHT", "board": "ES3\u0000C28P", "firmware": "0.2.0"}
     ]
   },
   "pairResponse": {
@@ -62,6 +63,7 @@
       {"send": {"v": 1, "type": "hello", "board": "ES3C28P", "firmware": "0.2.0", "battery": 101}, "code": "bad_message"},
       {"send": {"v": 1, "type": "hello", "board": "ES3C28P", "firmware": "0.2.0", "battery": true}, "code": "bad_message"},
       {"send": {"v": 1, "type": "hello", "board": "ES3C28P", "battery": 50}, "code": "bad_message"},
+      {"send": {"v": 1, "type": "hello", "board": "ES3\u202eC28P", "firmware": "0.2.0", "battery": 50}, "code": "bad_message"},
       {"send": ["button"], "code": "bad_message"}
     ]
   }

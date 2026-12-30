@@ -42,10 +42,11 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 TEXT, CLOSE, PING, PONG = 0x1, 0x8, 0x9, 0xA
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+LABEL = re.compile(r"[ -~]{1,40}")
 
 
 def label(value):
-    return isinstance(value, str) and 1 <= len(value) <= 40
+    return isinstance(value, str) and LABEL.fullmatch(value)
 
 
 def battery(value):

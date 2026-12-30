@@ -7,11 +7,18 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_websocket_client.h"
 
 #include "flowbot/ws_reasm.h"
 #include "net.h"
+
+/* From this version on, esp_websocket_client follows a redirect and sends the
+ * same headers there, so also the key. */
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 1)
+#error "The WebSocket would follow redirects with the FlowSynt key: refuse them here before this upgrade"
+#endif
 
 static const char *TAG = "transport";
 

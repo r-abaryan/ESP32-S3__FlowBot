@@ -36,6 +36,8 @@ addresses end up in logs.
 |---|---|---|
 | 401, or closed with 4401 | The owner removed the device | Deletes the key and asks to be paired |
 | Closed with 4409 | Another connection took over. This device may still be paired | Nothing, if it opened that one. Otherwise tries again |
+| 429 | More than 21 connections in a minute with one key, or 100 from one address. A working device makes at most 12 | Keeps the key and tries again, waiting longer each time |
+| Closed with 1008 or 1009 | More than 60 messages in a minute, over all its connections, or one that was too long | Keeps the key and tries again, waiting longer each time |
 | Anything else | The network, or an update of FlowSynt | Keeps the key and tries again, waiting longer each time |
 
 The device sends the WebSocket's own ping. A connection whose pings are not
@@ -71,7 +73,8 @@ screen. A device that was away gets the state as it is now, not the notices it m
 | `hello` | `board`, `firmware`, `battery` (percent, or null) | Once connected |
 | `button` | `id`: new for each press, the same when it is sent again | The owner's button. FlowSynt starts the task that the owner wrote for it |
 
-A message is at most 1,024 bytes.
+A message is at most 1,024 bytes. `board` and `firmware` have 1 to 40 characters of
+printable ASCII, also when pairing.
 
 ## What a device never does
 

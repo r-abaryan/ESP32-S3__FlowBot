@@ -96,11 +96,13 @@ def messages(server, device):
     answers = [connection.message() for _ in range(4)]
     check([answer["type"] for answer in answers] == ["button.result", "agent.state", "agent.state", "notification"]
           and all(fits(answer, named("fromFlowSynt")) for answer in answers), "a press starts the task, and its end is told")
+    # A connection's messages are answered in order: whatever the press started would come before the ping's answer.
     connection.send({"v": 1, "type": "button", "id": "press-1"})
-    server.request("POST", "/mock/notify", {"kind": "failed", "text": "Failed"})
-    check([connection.message()["type"] for _ in range(2)] == ["button.result", "notification"], "the same press again starts nothing")
     connection.frame(b"beat", opcode=0x9)
-    check(connection.receive() == (0xA, b"beat"), "a ping is answered")
+    check(connection.message()["type"] == "button.result" and connection.receive() == (0xA, b"beat"),
+          "the same press again starts nothing, and a ping is answered")
+    server.request("POST", "/mock/notify", {"kind": "failed", "text": "Failed"})
+    check(connection.message()["type"] == "notification", "a result is told")
     return connection
 
 

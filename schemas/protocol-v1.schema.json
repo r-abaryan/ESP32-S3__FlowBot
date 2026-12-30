@@ -4,7 +4,7 @@
   "title": "FlowBot device messages, version 1",
   "description": "What a device and FlowSynt say to each other (docs/API.md). Receivers ignore fields they do not know, so a field can be added without a new version.",
   "$defs": {
-    "label": {"type": "string", "minLength": 1, "maxLength": 40},
+    "label": {"description": "Printable ASCII.", "type": "string", "pattern": "^[ -~]{1,40}$"},
     "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
 
     "pairRequest": {"type": "object", "required": ["code", "board", "firmware"],

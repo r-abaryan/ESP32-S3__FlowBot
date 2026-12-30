@@ -1,5 +1,6 @@
 /* The device client's decisions, on a platform that only writes down what it
  * is asked. test_device_e2e.py runs the client over a real connection. */
+#include <stdlib.h>
 #include <string.h>
 
 #include "check.h"
@@ -176,6 +177,26 @@ static void test_waiting(void) {
     CHECK(client.retry_at_ms == 0, "a new code is tried at once");
 }
 
+/* FlowSynt's ceiling of connections for one key rests on this number. */
+static void test_tries_in_a_minute(void) {
+    int most = 0;
+    for (int good = 1; good <= 9; good++) { /* one of the tries holds for half a minute */
+        fb_client_t client;
+        start(&client); /* with the shortest waits */
+        fb_client_restore(&client, "device-1", "key-1");
+        for (uint64_t now = 0; now < MINUTE_MS; now = client.retry_at_ms) {
+            fb_client_step(&client, now);
+            if (net.opens == good) {
+                fb_client_received(&client, HELLO_ACK, now);
+                now += MINUTE_MS / 2;
+            }
+            fb_client_closed(&client, 0, 0, now);
+        }
+        if (net.opens > most) most = net.opens;
+    }
+    CHECK(most == 12, "it tries to connect at most 12 times in a minute");
+}
+
 static void test_the_end_of_a_connection(void) {
     static const struct { int http_status, close_code; bool removed; const char *what; } ends[] = {
         {401, 0, true, "401 when connecting"},
@@ -185,6 +206,8 @@ static void test_the_end_of_a_connection(void) {
         {0, 0, false, "the network"},
         {502, 0, false, "an update of FlowSynt"},
         {429, 0, false, "too many requests"},
+        {302, 0, false, "sent to another address"},
+        {0, 1009, false, "a message that was too long"},
     };
     for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
         fb_client_t client;
@@ -271,13 +294,95 @@ static void test_button(void) {
     CHECK(!fb_client_press(&client), "nor after the connection ended");
 }
 
+/* What a false server could send. The message is a copy of its exact size, so
+ * the sanitizers see a read past its end. */
+static bool survives(fb_client_t *client, const char *bytes, size_t length) {
+    char *message = malloc(length + 1);
+    memcpy(message, bytes, length);
+    message[length] = '\0';
+    last.text[0] = '\0';
+    fb_client_received(client, message, 0);
+    free(message);
+    return strcmp(client->key, "key-1") == 0 && net.saves == 0 && net.closes == 0 &&
+           client->link == FB_LINK_ONLINE &&
+           (unsigned)last.state < FB_STATE_COUNT && (unsigned)last.notice <= FB_NOTICE_FAILED &&
+           (unsigned)last.press <= FB_PRESS_NO_TASK &&
+           memchr(last.text, '\0', sizeof(last.text)) != NULL;
+}
+
+static void test_hostile_messages(void) {
+    static const char *const messages[] = {
+        HELLO_ACK,
+        "{\"v\":1,\"type\":\"agent.state\",\"state\":\"approval\",\"text\":\"Waiting for you\"}",
+        "{\"v\":1,\"type\":\"notification\",\"id\":\"run-1\",\"kind\":\"finished\",\"text\":\"Fin\\u0069shed\"}",
+        "{\"v\":1,\"type\":\"button.result\",\"id\":\"press-1\",\"result\":\"started\"}",
+        "{\"v\":1,\"type\":\"error\",\"code\":\"bad_message\",\"more\":[[{\"a\":-1.5e3}],null]}",
+    };
+    static const char signs[] = "\"\\{}[],:u0-\x01\x7f\xff";
+    fb_client_t client;
+    start(&client);
+    go_online(&client, 0);
+    bool good = true;
+    uint32_t seed = 1;
+    for (size_t m = 0; m < sizeof(messages) / sizeof(messages[0]); m++) {
+        size_t length = strlen(messages[m]);
+        char changed[256];
+        for (size_t at = 0; at < length; at++) {
+            good &= survives(&client, messages[m], at);
+            for (size_t sign = 0; sign < sizeof(signs) - 1; sign++) {
+                memcpy(changed, messages[m], length);
+                changed[at] = signs[sign];
+                good &= survives(&client, changed, length);
+            }
+        }
+        for (int round = 0; round < 20000; round++) {
+            memcpy(changed, messages[m], length);
+            for (int edits = 1 + round % 6; edits > 0; edits--) {
+                seed = seed * 1664525u + 1013904223u;
+                changed[(seed >> 8) % length] = signs[(seed >> 24) % (sizeof(signs) - 1)];
+            }
+            good &= survives(&client, changed, length);
+        }
+    }
+    CHECK(good, "no broken message ends the connection, touches the key or shows what it does not know");
+
+    /* A value that is far longer than its place, plain and escaped. */
+    static const char *const types[] = {"hello_ack", "agent.state", "notification", "button.result", "x"};
+    static const char *const fields[] = {"name", "state", "text", "kind", "result", "v", "type"};
+    static const char *const fillers[] = {"x", "\\n", "\\u0041"};
+    good = true;
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)
+        for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); f++)
+            for (size_t filler = 0; filler < 3; filler++) {
+                char message[FB_CLIENT_MESSAGE_MAX + 1], value[901] = "";
+                while (strlen(value) + strlen(fillers[filler]) < sizeof(value)) strcat(value, fillers[filler]);
+                bool version = strcmp(fields[f], "v") == 0, type = strcmp(fields[f], "type") == 0;
+                snprintf(message, sizeof(message), "{%s%s%s%s\"%s\":\"%s\"}", version ? "" : "\"v\":1,",
+                         type ? "" : "\"type\":\"", type ? "" : types[t], type ? "" : "\",", fields[f], value);
+                /* Of a name, what fits is shown. */
+                good &= survives(&client, message, strlen(message)) && (f == 0 || last.text[0] == '\0');
+            }
+    CHECK(good, "nor does a value that is too long");
+
+    char nested[FB_CLIENT_MESSAGE_MAX + 1] = "{\"v\":1,\"type\":\"agent.state\",\"state\":\"idle\",\"text\":\"Ready\",\"more\":";
+    size_t start_of_more = strlen(nested), depth = 400;
+    memset(nested + start_of_more, '[', depth);
+    memset(nested + start_of_more + depth, ']', depth);
+    strcpy(nested + start_of_more + 2 * depth, "}");
+    uint32_t unreadable = client.unreadable;
+    CHECK(survives(&client, nested, strlen(nested)) && client.unreadable == unreadable + 1,
+          "a message that is nested too deep is not read, however well it is formed");
+}
+
 int main(void) {
     test_pairing();
     test_refused_codes();
     test_pairing_again();
     test_waiting();
+    test_tries_in_a_minute();
     test_the_end_of_a_connection();
     test_messages();
+    test_hostile_messages();
     test_button();
     return finish("device_client");
 }
