@@ -1,34 +1,40 @@
-/* Host (POSIX) transport for fb_client_t — used by host tests and the
- * simulator's --connect mode. Plain HTTP over TCP to the mock backend;
- * the ESP32-S3 build uses esp_http_client/esp_websocket_client instead.
- * Not linked into firmware. */
+/*
+ * The network for flowbot/device_client.h on a computer: HTTP and the
+ * WebSocket over POSIX sockets, encrypted with OpenSSL for https://. For
+ * the simulator and the tests, never for the firmware.
+ */
 #ifndef FLOWBOT_HOST_TRANSPORT_H
 #define FLOWBOT_HOST_TRANSPORT_H
 
 #include <stdbool.h>
-#include <stddef.h>
+#include <stdint.h>
 
 #include "flowbot/device_client.h"
+#include "flowbot/ws_reasm.h"
 
 typedef struct {
-    char host[128];
-    int port;
-    bool connected;
-    /* captured outbound WS frames (test inspection) */
-    char last_ws[4096];
-    int ws_frames;
-} fb_host_transport_t;
+    int socket; /* -1: none */
+    void *tls;  /* SSL *, or NULL on an unencrypted connection */
+} fb_host_stream_t;
 
-/* Parse "http://host[:port]" from base_url and initialise ctx. */
-void fb_host_transport_init(fb_host_transport_t *t, const char *base_url);
-void fb_host_transport_fill(fb_host_transport_t *t,
-                            fb_client_transport_t *out);
-/* Test creds store: remembers last saved credentials in memory. */
-extern char fb_test_store_device[FB_CLIENT_ID_MAX];
-extern char fb_test_store_access[FB_CLIENT_TOKEN_MAX];
-extern char fb_test_store_refresh[FB_CLIENT_TOKEN_MAX];
-extern int fb_test_store_saves;
-extern int fb_test_store_clears;
-void fb_test_creds_reset(void);
+typedef struct {
+    const char *key_file; /* NULL: the key is not kept */
+    fb_host_stream_t stream;
+    bool opening; /* fb_client_opened or fb_client_closed is still to be told */
+    int http_status;
+    uint64_t pinged_ms;
+    uint64_t answered_ms;
+    fb_ws_reasm_t message;
+    char message_bytes[FB_WS_REASM_MAX];
+    fb_client_t *client;
+} fb_host_t;
+
+void fb_host_init(fb_host_t *host, fb_client_t *client, const char *key_file);
+fb_client_platform_t fb_host_platform(fb_host_t *host);
+/* The key that was kept, if any. */
+void fb_host_restore(fb_host_t *host);
+/* Waits up to wait_ms for the connection and tells the client what came. */
+void fb_host_poll(fb_host_t *host, int wait_ms);
+uint64_t fb_host_now_ms(void);
 
 #endif

@@ -52,8 +52,7 @@ bool fb_lvgl_view_init(fb_lvgl_view_t *view, lv_obj_t *parent, int width,
     }
     lv_img_set_src(view->img, &view->dsc);
     lv_obj_set_pos(view->img, 0, 0);
-    /* Visible text overlay for approval summary/risk (and setup hints).
-     * Long text wraps within the display width. */
+    /* Long text wraps within the display width. */
     view->caption = lv_label_create(parent);
     if (view->caption) {
         lv_label_set_long_mode(view->caption, LV_LABEL_LONG_WRAP);
@@ -121,20 +120,22 @@ void fb_lvgl_view_update(fb_lvgl_view_t *view, const fb_face_params_t *p,
     a.y2 = (lv_coord_t)(dirty.y1 >= view->height ? view->height - 1 : dirty.y1);
     lv_obj_invalidate_area(view->img, &a);
 }
-void fb_lvgl_view_show_caption(fb_lvgl_view_t *view, const char *summary,
-                               const char *risk) {
+void fb_lvgl_view_show_caption(fb_lvgl_view_t *view, const char *text,
+                               const char *detail) {
     if (!view || !view->caption) return;
-    if (!summary || !summary[0]) {
+    if (!text || !text[0]) {
         lv_label_set_text(view->caption, "");
         lv_obj_add_flag(view->caption, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    char buf[640];
-    if (risk && risk[0])
-        snprintf(buf, sizeof(buf), "%s\nRisk: %s", summary, risk);
+    char lines[640];
+    if (detail && detail[0])
+        snprintf(lines, sizeof(lines), "%s\n%s", text, detail);
     else
-        snprintf(buf, sizeof(buf), "%s", summary);
-    lv_label_set_text(view->caption, buf);
+        snprintf(lines, sizeof(lines), "%s", text);
+    /* Called for each frame: the same text is not drawn again. */
+    if (strcmp(lv_label_get_text(view->caption), lines) == 0) return;
+    lv_label_set_text(view->caption, lines);
     lv_obj_clear_flag(view->caption, LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(view->caption);
 }

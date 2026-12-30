@@ -1,0 +1,47 @@
+/*
+ * The network side of the firmware: Wi-Fi, the setup page, pairing and the
+ * connection to FlowSynt. One task (net.c) owns all of it. Everything else,
+ * including the Wi-Fi, web page and WebSocket callbacks, only posts events.
+ */
+#ifndef FLOWBOT_FW_NET_H
+#define FLOWBOT_FW_NET_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+
+#include "flowbot/device_client.h"
+#include "flowbot/provisioning.h"
+
+typedef enum {
+    FB_NET_WIFI_UP = 1,
+    FB_NET_WIFI_DOWN,
+    FB_NET_PAGE_SENT,   /* page */
+    FB_NET_WS_OPENED,   /* connection */
+    FB_NET_WS_TEXT,     /* connection, text: the task frees it */
+    FB_NET_WS_CLOSED,   /* connection, http_status, close_code */
+    FB_NET_BUTTON,      /* the owner pressed the button */
+    FB_NET_OPEN_SETUP,  /* the owner asks for the setup page */
+} fb_net_event_kind_t;
+
+typedef struct {
+    fb_net_event_kind_t kind;
+    uint32_t connection; /* which one: events of an ended one are dropped */
+    int http_status;
+    int close_code;
+    char *text;
+    struct {
+        char ssid[FB_WIFI_SSID_MAX];
+        char password[FB_WIFI_PASSWORD_MAX];
+        char code[FB_CLIENT_CODE_MAX];
+    } page;
+} fb_net_event_t;
+
+/* Starts the task. It sends fb_app_event_t to `app_events`. */
+void fb_net_start(QueueHandle_t app_events);
+/* False when the event could not be taken. Never waits long. */
+bool fb_net_post(const fb_net_event_t *event);
+
+#endif

@@ -1,109 +1,106 @@
-/* Wi-Fi provisioning FSM unit tests. */
-#include <stdio.h>
+/* When the Wi-Fi page opens, and which Wi-Fi is joined. */
 #include <string.h>
 
+#include "check.h"
 #include "flowbot/provisioning.h"
 
-static int checks = 0, failures = 0;
-#define CHECK(cond, msg) do { \
-    checks++; \
-    if (!(cond)) { failures++; printf("FAIL [%s:%d] %s\n", __FILE__, __LINE__, msg); } \
-} while (0)
+/* The commands given since the last call, as letters: Open, Close, Join, Save. */
+static const char *commands(fb_wifi_t *wifi) {
+    static const char letters[] = "?OCJS";
+    static char given[8];
+    size_t count = 0;
+    fb_wifi_command_t command;
+    while (fb_wifi_next_command(wifi, &command)) given[count++] = letters[command];
+    given[count] = '\0';
+    return given;
+}
 
-static bool drained_has(fb_prov_t *p, fb_prov_cmd_t want) {
-    fb_prov_cmd_t c;
-    bool found = false;
-    while ((c = fb_prov_next_cmd(p)) != FB_PROV_CMD_NONE)
-        if (c == want) found = true;
-    return found;
+static void test_new_device(void) {
+    fb_wifi_t wifi;
+    fb_wifi_init(&wifi, NULL, NULL);
+    CHECK(wifi.state == FB_WIFI_SETUP && strcmp(commands(&wifi), "O") == 0, "a new device opens its page");
+    fb_wifi_leave_setup(&wifi);
+    CHECK(wifi.state == FB_WIFI_SETUP && commands(&wifi)[0] == '\0', "and keeps it open");
+    CHECK(!fb_wifi_submitted(&wifi, "", ""), "it has no Wi-Fi to keep");
+
+    CHECK(fb_wifi_submitted(&wifi, "Home", "secret"), "the page is sent");
+    CHECK(wifi.state == FB_WIFI_CONNECTING && strcmp(commands(&wifi), "CJ") == 0, "it closes and joins");
+    fb_wifi_down(&wifi);
+    CHECK(strcmp(commands(&wifi), "J") == 0, "one failure is tried again");
+    fb_wifi_up(&wifi);
+    CHECK(wifi.state == FB_WIFI_CONNECTED && strcmp(commands(&wifi), "S") == 0, "a Wi-Fi that works is saved");
+}
+
+static void test_wrong_password(void) {
+    fb_wifi_t wifi;
+    fb_wifi_init(&wifi, NULL, NULL);
+    fb_wifi_submitted(&wifi, "Home", "wrong");
+    commands(&wifi);
+    for (int i = 0; i < 4; i++) fb_wifi_down(&wifi);
+    CHECK(wifi.state == FB_WIFI_CONNECTING, "it tries a few times");
+    commands(&wifi);
+    fb_wifi_down(&wifi);
+    CHECK(wifi.state == FB_WIFI_SETUP && wifi.refused && strcmp(commands(&wifi), "O") == 0,
+          "then it opens the page again and says why");
+    fb_wifi_submitted(&wifi, "Home", "right");
+    CHECK(!wifi.refused, "until the next try");
+}
+
+static void test_known_wifi(void) {
+    fb_wifi_t wifi;
+    fb_wifi_init(&wifi, "Home", "secret");
+    CHECK(strcmp(commands(&wifi), "J") == 0, "a known Wi-Fi is joined");
+    for (int i = 0; i < 100; i++) {
+        fb_wifi_down(&wifi);
+        CHECK(strcmp(commands(&wifi), "J") == 0, "and waited for, however long it is away");
+    }
+    fb_wifi_up(&wifi);
+    CHECK(commands(&wifi)[0] == '\0', "it is not saved again");
+    fb_wifi_down(&wifi);
+    CHECK(wifi.state == FB_WIFI_CONNECTING && strcmp(commands(&wifi), "J") == 0, "lost, it is joined again");
+}
+
+static void test_asked_for_the_page(void) {
+    fb_wifi_t wifi;
+    fb_wifi_init(&wifi, "Home", "secret");
+    fb_wifi_up(&wifi);
+    commands(&wifi);
+    fb_wifi_open_setup(&wifi);
+    fb_wifi_open_setup(&wifi);
+    CHECK(wifi.state == FB_WIFI_SETUP && strcmp(commands(&wifi), "O") == 0, "the owner opens it");
+    fb_wifi_down(&wifi);
+    fb_wifi_up(&wifi);
+    CHECK(wifi.state == FB_WIFI_SETUP && commands(&wifi)[0] == '\0', "the Wi-Fi does not close it");
+    fb_wifi_leave_setup(&wifi);
+    CHECK(wifi.state == FB_WIFI_CONNECTING && strcmp(commands(&wifi), "CJ") == 0, "unused, it closes");
+
+    fb_wifi_open_setup(&wifi);
+    commands(&wifi);
+    CHECK(fb_wifi_submitted(&wifi, "", "") && strcmp(wifi.ssid, "Home") == 0 &&
+              strcmp(wifi.password, "secret") == 0 && wifi.proven,
+          "a code alone keeps the Wi-Fi");
+    CHECK(!fb_wifi_submitted(&wifi, "Other", ""), "the page is sent only while it is open");
+}
+
+static void test_long_values(void) {
+    char name[34], password[66];
+    memset(name, 'n', sizeof(name));
+    memset(password, 'p', sizeof(password));
+    name[33] = password[65] = '\0';
+    fb_wifi_t wifi;
+    fb_wifi_init(&wifi, NULL, NULL);
+    CHECK(!fb_wifi_submitted(&wifi, name, "secret") && !fb_wifi_submitted(&wifi, "Home", password),
+          "what is too long is refused, not cut");
+    CHECK(fb_wifi_submitted(&wifi, name + 1, password + 1) && strlen(wifi.ssid) == 32 &&
+              strlen(wifi.password) == 64,
+          "the longest that Wi-Fi allows fit");
 }
 
 int main(void) {
-    fb_prov_t p;
-    fb_prov_init(&p, false, NULL);
-    CHECK(p.state == FB_PROV_UNPROVISIONED, "init unprovisioned");
-    CHECK(fb_prov_handle(&p, FB_PROV_EV_BOOT_NO_CREDS, NULL, NULL, NULL) ==
-              FB_PROV_AP_MODE,
-          "no creds -> AP mode");
-    CHECK(drained_has(&p, FB_PROV_CMD_START_AP), "AP start commanded");
-
-    /* Portal submit with pairing code -> connecting (+save, stop AP). */
-    CHECK(fb_prov_handle(&p, FB_PROV_EV_PORTAL_SUBMIT, "HomeNet", "secretpw",
-                         "246810") == FB_PROV_CONNECTING,
-          "submit -> connecting");
-    CHECK(strcmp(p.ssid, "HomeNet") == 0 && p.have_pairing_code,
-          "creds staged");
-    {
-        bool save = false, conn = false, stopap = false;
-        fb_prov_cmd_t c2;
-        while ((c2 = fb_prov_next_cmd(&p)) != FB_PROV_CMD_NONE) {
-            if (c2 == FB_PROV_CMD_SAVE_CREDS) save = true;
-            if (c2 == FB_PROV_CMD_CONNECT_STA) conn = true;
-            if (c2 == FB_PROV_CMD_STOP_AP) stopap = true;
-        }
-        CHECK(save && conn && stopap, "save+stop-AP+connect commanded");
-    }
-
-    /* Wrong password: back to AP, attempts counted. */
-    CHECK(fb_prov_handle(&p, FB_PROV_EV_STA_FAILED, NULL, NULL, NULL) ==
-              FB_PROV_AP_MODE,
-          "STA fail -> AP mode");
-    CHECK(p.attempts == 1, "attempt counted");
-
-    fb_prov_handle(&p, FB_PROV_EV_PORTAL_SUBMIT, "HomeNet", "rightpw",
-                   "246810");
-    (void)drained_has(&p, FB_PROV_CMD_START_AP);
-    CHECK(fb_prov_handle(&p, FB_PROV_EV_STA_CONNECTED, NULL, NULL, NULL) ==
-              FB_PROV_PAIRING,
-          "connected + code -> pairing");
-    CHECK(drained_has(&p, FB_PROV_CMD_START_PAIRING), "pairing commanded");
-    CHECK(fb_prov_handle(&p, FB_PROV_EV_PAIR_OK, NULL, NULL, NULL) ==
-              FB_PROV_ONLINE,
-          "pair ok -> online");
-    CHECK(p.pairing_code[0] == '\0' && !p.have_pairing_code,
-          "single-use code wiped after pairing");
-    CHECK(p.password[0] != '\0', "wifi password retained for reconnect");
-
-    /* Disconnect while online: reconnect with stored creds. */
-    CHECK(fb_prov_handle(&p, FB_PROV_EV_DISCONNECTED, NULL, NULL, NULL) ==
-              FB_PROV_CONNECTING,
-          "disconnect -> connecting");
-    CHECK(drained_has(&p, FB_PROV_CMD_CONNECT_STA), "reconnect commanded");
-    /* Reconnect without code -> CONNECTED (already paired). */
-    CHECK(fb_prov_handle(&p, FB_PROV_EV_STA_CONNECTED, NULL, NULL, NULL) ==
-              FB_PROV_CONNECTED,
-          "reconnect -> connected (no code staged)");
-
-    /* Repeated STA failures exhaust to ERROR. */
-    fb_prov_t q;
-    fb_prov_init(&q, true, "HomeNet");
-    fb_prov_handle(&q, FB_PROV_EV_BOOT_WITH_CREDS, NULL, NULL, NULL);
-    (void)drained_has(&q, FB_PROV_CMD_CONNECT_STA);
-    for (int i = 0; i < FB_PROV_MAX_ATTEMPTS; i++) {
-        fb_prov_handle(&q, FB_PROV_EV_STA_FAILED, NULL, NULL, NULL);
-        if (q.state == FB_PROV_AP_MODE) {
-            fb_prov_handle(&q, FB_PROV_EV_PORTAL_SUBMIT, "HomeNet", "bad",
-                           NULL);
-            (void)drained_has(&q, FB_PROV_CMD_START_AP);
-        }
-    }
-    CHECK(q.state == FB_PROV_ERROR, "attempts exhausted -> error");
-
-    /* Factory reset clears everything and reopens the portal. */
-    fb_prov_handle(&p, FB_PROV_EV_RESET, NULL, NULL, NULL);
-    CHECK(p.state == FB_PROV_AP_MODE && !p.have_creds && p.ssid[0] == '\0' &&
-              p.password[0] == '\0',
-          "reset clears creds");
-    CHECK(drained_has(&p, FB_PROV_CMD_CLEAR_CREDS), "clear commanded");
-
-    /* Bogus events are ignored, NULL safe. */
-    fb_prov_handle(&p, FB_PROV_EV_STA_CONNECTED, NULL, NULL, NULL);
-    CHECK(p.state == FB_PROV_AP_MODE, "stray connect in AP mode ignored");
-    fb_prov_init(NULL, false, NULL);
-    fb_prov_wipe_secrets(NULL);
-    CHECK(fb_prov_next_cmd(NULL) == FB_PROV_CMD_NONE, "NULL next cmd none");
-    CHECK(strcmp(fb_prov_state_name(FB_PROV_ONLINE), "online") == 0, "names");
-
-    printf("provisioning: %d checks, %d failures\n", checks, failures);
-    return failures ? 1 : 0;
+    test_new_device();
+    test_wrong_password();
+    test_known_wifi();
+    test_asked_for_the_page();
+    test_long_values();
+    return finish("provisioning");
 }

@@ -15,6 +15,9 @@ firmware/sdkconfig.old
 firmware/managed_components/
 # firmware/dependencies.lock is committed (pinned component versions)
 
+# A device's key (flowbot_device --key-file)
+*.key
+
 # Editor / OS
 .vscode/
 .idea/

@@ -1,40 +1,85 @@
-# FlowSynt FlowBot
+# FlowBot
 
-An expressive touchscreen AI companion based on ESP32-S3, connected securely to the FlowSynt platform as an external service. Development starts hardware-independently: one shared face engine drives both the desktop virtual FlowBot and the device firmware, so animation work is never thrown away when hardware arrives.
+A small touchscreen companion for your desk. It pairs with one of your FlowBots on [FlowSynt](https://flowsynt.com), and its face shows what that FlowBot is doing.
 
-**Status (2026-12-29, PR #2 frozen baseline `b9a93f2`):** virtual FlowBot + mock backend + **CI-compiled ESP-IDF firmware with a verified flash bundle** (all 3 CI jobs green). Feature development is frozen pending final review and physical hardware validation. NOT yet run on hardware or against the real FlowSynt service; production credential encryption (eFuse provisioning) outstanding. See `STATUS.md` and `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`.
+![Four faces of FlowBot, side by side](docs/images/faces.png)
 
-## Target board
+*From left to right: ready, working, waiting for you, finished.*
 
-Provisional LCDWIKI ES3C28P: ESP32-S3 N16R8, 16 MB flash / 8 MB PSRAM, 2.8-inch capacitive touch, mic/speaker. Vendor-documented ILI9341V/FT6336G + GPIO table live in `include/flowbot/board_es3c28p.h` as **documented-not-verified**; glass is portrait-native 240x320, firmware/simulator default to 320x240 landscape. See `docs/BOARD.md`.
+## What it does
 
-## Repository layout
+- **Shows the FlowBot's state at a glance**: ready, working, waiting for you, paused or stopped.
+- **Connects by itself.** You pair it once with a short code. After a restart or a lost connection it comes back alone.
+- **Never decides for you.** When the FlowBot needs an approval, the device only says so. You approve in FlowSynt.
 
-| Path | What |
+Later, when FlowSynt offers them: a notice when a task ends, and a task of your own on the device's button. Voice comes after that.
+
+## Where it stands
+
+**The firmware has not run on a real board yet.** It compiles, and the code that decides what the device does is tested on a computer. The screen, the touch and the Wi-Fi still have to prove themselves. [STATUS.md](STATUS.md) says exactly what was checked and what was not.
+
+You can already try it without a board: see [Try it on a computer](#try-it-on-a-computer).
+
+## What you need
+
+- **The board:** LCDWIKI ES3C28P, an ESP32-S3 with a 2.8-inch touchscreen, 16 MB of flash and 8 MB of PSRAM. The very similar ES3N28P has no touch.
+- **A USB-C data cable.** Many cables only charge.
+- **A 2.4 GHz Wi-Fi.** The ESP32-S3 has no 5 GHz.
+- **A FlowSynt account** with a FlowBot. Each FlowBot can have one device.
+
+## Set up the device
+
+### 1. Put the firmware on the board
+
+**The first time, follow [the first start, step by step](docs/FIRST-BOOT-HARDWARE-VALIDATION.md).** It begins with the maker's own example, so that you know the board is good before you change anything.
+
+In short: open the newest successful run on this repository's Actions page and download `firmware-esp32s3`. In its `flash-bundle` folder, run:
+
+```sh
+pip install esptool
+esptool.py --chip esp32s3 erase_flash            # the first time only
+esptool.py --chip esp32s3 write_flash @flash_args
+```
+
+### 2. Pair it
+
+1. The device opens a Wi-Fi of its own. Its screen shows the name and the password.
+2. In FlowSynt, open your FlowBot's **Connections** and press **Add device**. You get a code that works once and for 15 minutes. Write it down.
+3. Join the device's Wi-Fi with your phone and open `192.168.4.1`. Your phone may warn that there is no internet: stay connected.
+4. Enter your own Wi-Fi and the code, then press **Connect**.
+
+The screen shows how it goes. When it is done, you see your FlowBot's name.
+
+### 3. Use it
+
+| To do this | Do that |
 |---|---|
-| `include/flowbot/face.h` | Face/animation core contract (`fb_state_t`, `fb_config_t`, `fb_face_params_t`) |
-| `src/face.c` | Shared expression engine — hardware-independent, no LVGL/SDL/ESP-IDF calls |
-| `include/flowbot/render.h`, `src/render.c` | Software RGB888 framebuffer renderer (simulator/screenshots). On device the same params drive an LVGL view. |
-| `include/flowbot/protocol.h`, `src/protocol.c` | Wire protocol v1: message-type names + state-name parsing |
-| `simulator/main.c` | Desktop virtual FlowBot (SDL2), interactive + headless stills |
-| `simulator/sdl_adapter.h`, `simulator/sdl_adapter.c` | Shared-presentation SDL adapter: RGB565 shared painter -> RGB888 stills / SDL texture (desktop twin of the LVGL device view); `--renderer shared|legacy`, `--perf`, `--frames N` smoke mode |
-| `tools/mock_backend.py` | Mock FlowSynt service (HTTP + WebSocket), protocol v1 |
-| `firmware/` | ESP32-S3 ESP-IDF app reusing `src/*.c` unchanged: LVGL view, provisioning portal, HTTPS/WSS transport, NVS credentials, provisional ES3C28P drivers (compile-only). 16 MB flash, dual-OTA partitions, CI flash bundle. |
-| `tests/` | C face-core tests + Python mock-backend integration test; `test_sdl_adapter.c` + `test_screenshots.py` pin the SDL adapter and its screenshot stills |
-| `docs/API.md` | Versioned FlowBot <-> FlowSynt contract (proposed, not assumed) |
-| `docs/ARCHITECTURE.md` | Architecture, interfaces, security, open decisions |
-| `docs/BOARD.md` | Confirmed board profile + arrival checklist |
-| `scripts/ppm2png.py` | Convert headless PPM stills to PNG (stdlib only) |
+| Press the button | Tap the strip at the bottom of the screen |
+| Change the Wi-Fi, or pair again | Hold the screen for five seconds |
+| Remove the device | Press **Remove** in your FlowBot's Connections |
 
-## Expressive states
+### If something goes wrong
 
-`idle`, `listening`, `thinking`, `speaking`, `approval`, `success`, `error` — with blinking, gaze wander, head tilt, brow/mouth changes, and smooth transitions. Updates are `dt_ms`-based (frame-rate independent), so animation stays responsive regardless of networking. `speaking` mouth is driven by `audio_level` 0..1, with a built-in cadence when no audio is present.
+| The screen says | What to do |
+|---|---|
+| That Wi-Fi name or password did not work. | Enter them again. Check that the Wi-Fi is 2.4 GHz |
+| That code did not work. | Get a new code in FlowSynt and enter that one |
+| Too many codes. | Wait 15 minutes, then get a new code |
+| This device was removed. | Add it again in FlowSynt |
+| Connecting to Wi-Fi, and it stays there | Try a USB charger instead of a computer's port |
 
-Identity is configurable in `fb_config_t`: `name`, eye colour (`eye_r/g/b`), `eye_size`, `eye_spacing`, `blink_enabled`. Defaults: name `FlowBot`, eye colour RGB(64,196,255).
+If the screen stays dark, start with [the first start guide](docs/FIRST-BOOT-HARDWARE-VALIDATION.md).
 
-## Build & test (host)
+## Keep it safe
 
-Requirements: CMake ≥3.16, a C11 compiler, SDL2 (simulator), Python 3 (mock backend/tests).
+- **The device's key and your Wi-Fi password are not encrypted on the board.** Someone who holds it can read them. Before you give it away, remove it in FlowSynt and erase its flash (`esptool.py --chip esp32s3 erase_flash`).
+- **The key can do little:** it shows the FlowBot's state and presses the device's button. Once you remove the device in FlowSynt, the key is worthless.
+- **The device only talks to FlowSynt over an encrypted connection** and checks who answers. Never turn that check off to get past an error.
+- **Never commit Wi-Fi passwords, pairing codes or keys**, or put them in an issue.
+
+## Try it on a computer
+
+You need CMake 3.16 or newer, a C11 compiler, SDL2, OpenSSL's headers and Python 3.
 
 ```sh
 cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=Release
@@ -42,39 +87,82 @@ cmake --build build-verify -j
 ctest --test-dir build-verify --output-on-failure
 ```
 
-Options: `-DFLOWBOT_BUILD_SIMULATOR=ON|OFF`, `-DFLOWBOT_BUILD_TESTS=ON|OFF`.
+Without SDL2, add `-DFLOWBOT_BUILD_SIMULATOR=OFF`. `-DFLOWBOT_BUILD_TESTS=OFF` leaves out the tests.
 
-### Virtual FlowBot
+### See the faces
 
 ```sh
-# Interactive (mouse + keyboard)
 ./build-verify/flowbot_sim
+```
 
-# Headless stills, square (default 480px) or exact board portrait 240x320
-./build-verify/flowbot_sim --headless --out build/shots --size 480
-./build-verify/flowbot_sim --headless --out build/shots --portrait
+Click the buttons, or use the keyboard: `1` to `7` for the faces, `Space` to talk (hold it), `D` for a demo, `Esc` or `Q` to stop.
+
+To save the faces as pictures instead:
+
+```sh
+./build-verify/flowbot_sim --headless --out build/shots --width 320 --height 240
 for f in build/shots/*.ppm; do python3 scripts/ppm2png.py "$f" "${f%.ppm}.png"; done
 ```
 
-Interactive controls: click state buttons / `HOLD TO TALK` / `AUTO DEMO` / `QUIT`; keyboard `Space` = push-to-talk (hold), `1`-`7` = states, `D` = auto demo, `Esc`/`Q` = quit.
+`--size 480` makes them square, and `--portrait` gives 240x320.
 
-`--size`, `--portrait`, `--width`/`--height`, and `--out` apply to headless stills only; interactive mode uses a fixed 480x640 window and rejects those flags with a usage error.
+### Pair without a board
 
-### Mock backend
+`flowbot_device` pairs and connects just as the board does, and writes down what the screen would show. It runs on Linux and macOS.
 
 ```sh
-python3 tools/mock_backend.py --port 8765          # default 22 pairing codes; override with FLOWBOT_MOCK_PAIRING_CODES=123456,...
-curl http://127.0.0.1:8765/health
+./build-verify/flowbot_device https://api.flowsynt.com --key-file device.key
 ```
 
-Implements the full v1 contract in `docs/API.md`: pairing, token refresh, device status, assigned-agent status, voice sessions + mock transcribe, tasks, notifications, approvals (409 on re-decide), and WebSocket push. Errors are always `{"error":{"code":"...","message":"..."}}`.
+Press **Add device** in FlowSynt. Then type the word `code`, a space and your code, and press Enter:
 
-## Firmware (ESP32-S3)
+```
+code XXXX-XXXX
+```
 
-Application firmware (not a demo loop): LVGL display/touch face view, Wi-Fi provisioning captive portal, secure device pairing, NVS credential persistence, HTTPS/WSS device client with reconnect, mic capture + speaker playback tasks, hardware diagnostics. Built in CI with the pinned ESP-IDF v5.3.2 container (target esp32s3); the resulting flash bundle is verified in `STATUS.md`. **Compiling in CI is not hardware verification** — provisional ES3C28P drivers (ILI9341V/FT6336G/ES8311) have never run on the physical board, and production credential encryption awaits eFuse provisioning. First-boot procedure: `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`.
+`--key-file` keeps the key, so the next start needs no code. Treat that file like a password. Git ignores `*.key` files here.
 
-Never commit credentials. Wi-Fi/tokens are provisioned at runtime (secure storage), never in `sdkconfig.defaults`.
+To try it without FlowSynt, start the stand-in in another terminal and use `http://127.0.0.1:8765` as the address. Its code `WDJB-MJHT` works once.
 
-## Docs
+```sh
+python3 tools/mock_backend.py --port 8765
+```
 
-`AGENTS.md` (working rules) · `ROADMAP.md` · `STATUS.md` (what is/isn't verified) · `docs/API.md` · `docs/ARCHITECTURE.md` · `docs/BOARD.md` · `docs/CHARACTER.md` · `docs/REVIEW-2026-12-27.md` (requirements matrix + risks) · `docs/HARDWARE-BRINGUP.md` · `docs/FIRST-BOOT-HARDWARE-VALIDATION.md` · `docs/INTEGRATION-ROADMAP.md`
+## Build the firmware
+
+With ESP-IDF 5.3.2:
+
+```sh
+cd firmware
+idf.py set-target esp32s3
+idf.py build
+idf.py -p <PORT> flash monitor
+```
+
+It expects octal PSRAM, which this board should have. With another type it does not start: see [the first start guide](docs/FIRST-BOOT-HARDWARE-VALIDATION.md). More about the code is in [firmware/README.md](firmware/README.md).
+
+## How the code is organised
+
+| Where | What |
+|---|---|
+| `src/`, `include/flowbot/` | The face, the pairing, the connection and the screen's texts. The board and the computer run the same code |
+| `firmware/` | What only the board needs: display, touch, Wi-Fi, the setup page |
+| `simulator/` | `flowbot_sim`, the faces in a window, and `flowbot_device`, a device without a screen |
+| `tools/mock_backend.py` | A stand-in for FlowSynt |
+| `schemas/` | The messages between the device and FlowSynt, with examples that both sides test |
+| `tests/` | The tests |
+
+The face's name, eye colour and eye size are in `fb_config_t` (`include/flowbot/face.h`).
+
+## Read more
+
+- **Using the board:** [first start](docs/FIRST-BOOT-HARDWARE-VALIDATION.md), [full hardware checklist](docs/HARDWARE-BRINGUP.md), [the board's parts and pins](docs/BOARD.md)
+- **How it works:** [architecture](docs/ARCHITECTURE.md), [messages](docs/API.md), [the character](docs/CHARACTER.md)
+- **The project:** [status](STATUS.md), [roadmap](ROADMAP.md), [plan for FlowSynt](docs/INTEGRATION-ROADMAP.md), [review of 2026-12-27](docs/REVIEW-2026-12-27.md)
+- **Changing the code:** [working rules](AGENTS.md)
+
+## Licence
+
+[MIT](LICENSE): use it, change it and build on it, also commercially, and keep the notice.
+
+FlowBot stands on the work of others, above all Espressif's ESP-IDF, LVGL and Adafruit's ILI9341 library. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names them and their licences.

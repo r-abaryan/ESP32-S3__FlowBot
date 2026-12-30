@@ -49,12 +49,15 @@ static void ili9341_init(void) {
     vTaskDelay(pdMS_TO_TICKS(120));
     lcd_spi_write(0x11, NULL, 0); /* SLPOUT */
     vTaskDelay(pdMS_TO_TICKS(120));
-    static const uint8_t madctl = 0x48; /* landscape (MX|BGR) -- provisional */
+    /* Landscape (MY|MX|MV|BGR), the way round that touch_read() expects.
+     * Upside down on the glass: 0x28, and turn touch_read() with it. */
+    static const uint8_t madctl = 0xE8;
     lcd_spi_write(0x36, &madctl, 1);
     static const uint8_t pixfmt = 0x55; /* 16-bit RGB565 */
     lcd_spi_write(0x3A, &pixfmt, 1);
     static const uint8_t frame[3] = {0x00, 0x1B, 0x1B};
     lcd_spi_write(0xB1, frame, 3);
+    /* Both gamma tables are from Adafruit_ILI9341: THIRD_PARTY_NOTICES.md. */
     static const uint8_t gamma[] = {
         0x0F, 0x31, 0x2B, 0x0C, 0x0E, 0x08, 0x4E, 0xF1, 0x37, 0x07, 0x10, 0x03,
         0x0E, 0x09, 0x00};
@@ -63,6 +66,7 @@ static void ili9341_init(void) {
         0x00, 0x0E, 0x14, 0x03, 0x11, 0x07, 0x31, 0xC1, 0x48, 0x08, 0x0F, 0x0C,
         0x31, 0x36, 0x0F};
     lcd_spi_write(0xE1, gamma2, 15);
+    lcd_spi_write(0x21, NULL, 0); /* INVON: this IPS panel shows a negative without it */
     lcd_spi_write(0x29, NULL, 0); /* DISPON */
     gpio_set_level(FB_PIN_LCD_BL, 1);
 }
@@ -210,9 +214,10 @@ void fb_board_init_es3c28p(fb_board_t *board) {
     memset(board, 0, sizeof(*board));
     g_board = board;
 
-    /* Backlight + amp-enable + touch reset GPIOs. */
-    gpio_config_t io = {.pin_bit_mask = (1ULL << FB_PIN_LCD_BL) |
-                                        (1ULL << FB_PIN_TOUCH_RST) |
+    /* An output starts low. That would hold the touch chip in reset, so its
+     * reset pin is left alone: the board starts it. */
+    gpio_config_t io = {.pin_bit_mask = (1ULL << FB_PIN_LCD_DC) |
+                                        (1ULL << FB_PIN_LCD_BL) |
                                         (1ULL << FB_PIN_AUDIO_AMP_ENABLE),
                         .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);
@@ -259,7 +264,8 @@ void fb_board_init_es3c28p(fb_board_t *board) {
     if (e == ESP_OK) {
         i2c_device_config_t tcfg = {.dev_addr_length = I2C_ADDR_BIT_LEN_7,
                                     .device_address = FT6336_ADDR,
-                                    .scl_speed_hz = 400000};
+                                    /* At 400 kHz others read random touches (docs/BOARD.md). */
+                                    .scl_speed_hz = 100000};
         i2c_master_dev_handle_t tdev = NULL;
         if (i2c_master_bus_add_device(i2c_bus, &tcfg, &tdev) == ESP_OK) {
             uint8_t id = 0;

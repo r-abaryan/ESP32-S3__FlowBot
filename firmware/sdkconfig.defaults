@@ -1,9 +1,6 @@
 # FlowBot ESP32-S3 firmware defaults.
-# Target board: ESP32-S3 development board with 2.8-inch 240x320 portrait
-# IPS touch display (arriving ~1 week from 2026-12-25). Panel controller,
-# touch controller, GPIO pins, audio codec/mic/speaker wiring, PSRAM size
-# and power hardware are NOT yet confirmed - verify on the physical unit
-# before enabling drivers (see docs/BOARD.md). No pin assignments here.
+# Target board: LCDWIKI ES3C28P. Its parts and pins come from the vendor's
+# documents and are not confirmed on a board yet (docs/BOARD.md).
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
@@ -16,11 +13,8 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # --- Security / transport (hardware-independent defaults) ---
 # NVS encryption: CONFIG_NVS_ENCRYPTION (IDF 5.3.2, menu NVS) depends on
 # SECURE_FLASH_ENC_ENABLED || SOC_HMAC_SUPPORTED and is therefore NOT
-# enabled by default here. The fbcreds_cfg partition carries the
-# "encrypted" flag so a production build WITH flash encryption/HMAC
-# eFuse keys encrypts it; until those keys are provisioned per unit the
-# partition is NOT production-encrypted (see docs/HARDWARE-BRINGUP.md).
-# Do not claim production encryption until eFuse provisioning is verified.
+# enabled by default here: the device's key and the Wi-Fi password are kept
+# unencrypted in the nvs partition (see docs/HARDWARE-BRINGUP.md).
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 # (esp_websocket_client 1.9 has no such Kconfig in IDF 5.3.2; default WS
@@ -30,7 +24,7 @@ CONFIG_LWIP_SNTP_MAX_SERVERS=1
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
-# GPT analyser fix (CI d5db465): SPIRAM_TRY_ALLOCATE_WIFI_LWIP raises the
+# SPIRAM_TRY_ALLOCATE_WIFI_LWIP raises the
 # ESP_WIFI_RX_BA_WIN default 6 -> 16, tripping wifi_init.c #errors
 # (BA_WIN must be <= DYNAMIC_RX_BUFFER_NUM and <= 2*STATIC_RX_BUFFER_NUM).
 # Pin it back to the pre-PSRAM default of 6; 8 would pass with no margin.

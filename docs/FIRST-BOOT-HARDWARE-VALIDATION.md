@@ -1,21 +1,16 @@
-# First-boot hardware validation checklist — ES3C28P (PR #2 baseline)
+# First start on the board (ES3C28P)
 
-**Baseline under test:** firmware artifact `firmware-esp32s3` from CI run
-52530969308 (PR #2 @ `b9a93f2`), ESP-IDF v5.3.2, target `esp32s3`,
-`FB_FIRMWARE_VERSION` `0.2.0-dev`, default backend
-`https://flowsynt.invalid` (placeholder — pairing against the real
-FlowSynt service is not part of this checklist).
+Takes the firmware to its first start on the board, and through pairing with
+FlowSynt. Tick a box only with evidence: a photo, a piece of the log, a
+reading. The longer list is `docs/HARDWARE-BRINGUP.md`.
 
-Purpose: take the **frozen flash bundle** to a first successful boot on the
-physical LCDWIKI ES3C28P and record evidence in `STATUS.md`. Tick a box
-only with evidence (photo, log excerpt, reading). This checklist is
-deliberately first-boot scoped; the full bring-up sequence remains in
-`docs/HARDWARE-BRINGUP.md` — do not skip its §1–§2 identity/vendor-example
-checks before trusting FlowBot's own drivers.
+**Order:** do §2, the vendor's example, before flashing FlowBot. If that
+cannot light the screen, the fault is in the board, the cable or the tools,
+and nothing below means anything.
 
-**Ordering rule:** complete §A (vendor path) before flashing FlowBot. If
-the vendor example cannot light the panel, the problem is the unit/cable/
-toolchain — not FlowBot — and no FlowBot result below is meaningful.
+You need: the board, a USB-C **data** cable, a 2.4 GHz Wi-Fi (the ESP32-S3
+has no 5 GHz), a phone or laptop, and for §6 a FlowSynt that offers "Add
+device".
 
 ## 0. Before power
 
@@ -26,8 +21,7 @@ toolchain — not FlowBot — and no FlowBot result below is meaningful.
 - [ ] Artifact verified before flashing: unpack `firmware-esp32s3`,
       confirm `flash_args`, `flowbot_firmware.bin`,
       `bootloader/bootloader.bin`, `partition_table/partition-table.bin`,
-      `ota_data_initial.bin`, `FLASHING.md` all present (layout in
-      `STATUS.md` §Flash bundle).
+      `ota_data_initial.bin`, `FLASHING.md` all present.
 
 ## 1. Identity (unmodified hardware facts)
 
@@ -50,10 +44,10 @@ FT6336G `0x38`), audio codec probe (expect ES8311), amp enable GPIO1.
 - [ ] Vendor touch example registers at all corners: ____
 - [ ] Vendor audio path audible (if in example): ____
 
-## 3. Flash the frozen bundle
+## 3. Flash the bundle from CI
 
 All from inside the unpacked `flash-bundle/` directory (paths in
-`flash_args` are bundle-relative — this was fixed in `b9a93f2`):
+`flash_args` are relative to it):
 
 ```sh
 pip install esptool
@@ -61,8 +55,7 @@ esptool.py --chip esp32s3 erase_flash            # first flash only
 esptool.py --chip esp32s3 --baud 921600 write_flash @flash_args
 ```
 
-Offsets (verified against the shipped partition-table binary; see
-`STATUS.md`): bootloader `0x0`, partition table `0x8000`,
+Offsets (`firmware/partitions.csv`): bootloader `0x0`, partition table `0x8000`,
 `ota_data_initial.bin` `0x14000`, app `0x20000` (`ota_0`, 4 MiB slot).
 
 - [ ] Flash completes with `Hash of data verified` for every segment
@@ -79,134 +72,86 @@ Offsets (verified against the shipped partition-table binary; see
       a boot failure. A silent unit with a charge-only cable is the
       most common false negative.
 
-## 5. First boot — no credentials (factory path)
+## 5. First start
 
-Expected, in order (from `app_main` in `firmware/main/main.c`):
+A new board has no Wi-Fi and no key, so it opens its setup page at once.
 
-1. Bootloader + partition-table load; PSRAM init (failure here = §1
-   octal/quad finding, app never starts).
-2. `fb_board_init_es3c28p()` initialises display/touch/audio drivers.
-3. `s_app` (`fb_app_t`, PSRAM `heap_caps_calloc`) + transport/client/
-   app init — single-owner lock bound before any task exists.
-4. `fbcreds` load fails (empty) → `creds=0`; `wifi` NVS empty →
-   `wifi=0`; provisioning FSM takes `BOOT_NO_CREDS`.
-5. LVGL init: PSRAM RGB565 backing store + **internal DMA** flush
-   staging; failure logs `display NOT ready: app task runs headless`.
-6. Boot summary logged verbatim:
-   `FlowBot app booting: board disp=<0|1> touch=<0|1> audio=<0|1>
-   creds=0 wifi=0 backend=https://flowsynt.invalid fw=0.2.0-dev
-   (UNVERIFIED on HW)`
-7. Tasks created (end of `app_main`): `app` (8192, core 1), `touch`
-   (4096, core 1), `capture` (6144, core 0), `playback` (6144, core 0),
-   `net` (8192, core 0), `diag` (4096, core 0); then
-   `app_main returning; scheduler owns tasks`.
-8. Diag line every 5 s: `diag: st=… cap=… up=… pb_w=… played=… fail=…
-   stale=… drop=… hb=… rec=… prov=… net=… diag=…` (snapshot-based).
+The log says, in this order: the drivers' lines (`ILI9341V SPI init issued`,
+`FT6336G chip id`), `portal: setup page open on FlowBot-XXXX` and
+`flowbot: face: idle`.
 
-Checklist:
+- [ ] Those lines appear. Keep a copy of the whole log: ____
+- [ ] The face is on the glass the right way up, blinks, and keeps moving: ____
+      If not, these are the likely causes, all in `firmware/main`:
+      upside down: `madctl` in `board_drivers.c` (its comment says how);
+      like a photo negative: take out command `0x21` (inversion on); red and
+      blue swapped: the `0x08` in `madctl`.
+- [ ] Under it: "Join Wi-Fi FlowBot-XXXX", a password, "Then open
+      192.168.4.1", and "Press Add device in FlowSynt to get a code."
+      All of it readable: ____
+- [ ] The password is on the screen and **not** in the log: ____
 
-- [ ] Serial shows steps 1–7 in order; paste the boot block into
-      `STATUS.md` (redact MAC if it ever appears)
-- [ ] `disp=1 touch=1 audio=1` recorded as observed: disp=__ touch=__ audio=__
-- [ ] Face visible on glass at 320×240 landscape; backlight sane: ____
-- [ ] Provisioning AP appears: SSID `FlowBot-XXXX` (suffix = last bytes
-      of the public MAC — acceptable, §6); password **shown on the
-      device display only**. Confirm the password is *not* in the
-      serial log (masked hint only): ____
-- [ ] Join the AP from a phone/laptop and load the portal page; submit
-      the home Wi-Fi + pairing code. Passwords containing spaces, `&`,
-      `%`, `+` must survive form decoding (host-tested; verify once on
-      device): ____
-- [ ] After success the AP is actually off (SSID gone — not just the
-      HTTP server stopped) and the device falls to STA join: ____
-- [ ] **Wrong-password case:** submit a bad home-Wi-Fi password once —
-      FSM retries/exhausts visibly on screen/serial, no hang, no
-      credential wipe of a previously-good config: ____
-- [ ] **Expiry case:** leave the AP idle >5 min (or reboot and wait):
-      portal returns 410/closed after the window; device has not
-      silently kept the AP open: ____
-- [ ] Reboot **with** credentials: boot block now shows `creds=1 wifi=1`
-      and the device joins STA directly (no AP): ____
+## 6. Wi-Fi and pairing
 
+In FlowSynt: the FlowBot's settings, Connections, Device, "Add device". The
+code works once and for 15 minutes.
 
+- [ ] A phone joins the device's Wi-Fi and opens `192.168.4.1`. The phone
+      may say that this Wi-Fi has no internet: stay on it. ____
+- [ ] It hangs on "Connecting to Wi-Fi": use a USB charger, not a computer's
+      port, before looking further (`docs/BOARD.md`): ____
+- [ ] **A wrong Wi-Fi password first:** after a few tries the page opens
+      again and the screen says "That Wi-Fi name or password did not work.": ____
+- [ ] **A wrong code:** the page opens again and the screen says "That code
+      did not work. Make a new one in FlowSynt.": ____
+- [ ] The right ones: "Connecting to Wi-Fi", "Connecting to FlowSynt", then
+      the FlowBot's state with its name under it. FlowSynt shows the device
+      as connected. The device's own Wi-Fi is gone. ____
+- [ ] Unplug it and plug it in: it comes back without a code: ____
 
-- [ ] All 7 states reachable via touch buttons / auto-demo; transitions
-      smooth; blink alive; no frozen frame when the network is stalled
-- [ ] Push-to-talk: press-and-hold bottom strip → `listening`; release
-      outside the strip still ends recording (release-retry path);
-      rapid tap/release cycles do not wedge the voice machine: ____
-- [ ] Approval: with a (mock) approval pending, the exact summary +
-      risk text is readable on screen; **top-left approve / top-right
-      deny only** — taps elsewhere, including the PTT strip, must not
-      decide anything; a second decision on the same ID is a no-op: ____
-- [ ] Touch mapping corners: tap targets land where the glyphs are at
-      all 4 corners + centre at 320×240: ____
+## 7. Daily use
 
-## 6. Audio (loopback-level check on device)
+FlowSynt sends notices, and has a task for the button, only from its next
+version on. Until then "Finished" does not appear, and the button always
+answers "This button has no task yet". Those parts are marked (later).
 
-- [ ] Mic captures: `cap=`/`up=` counters in the diag line advance
-      while holding PTT with audio present and stay flat in silence
-- [ ] Speaker plays a backend/mock tone or TTS chunk back; `pb_w=`
-      advances only for samples actually written; speaking face tracks
-      real playback, and barge-in (new PTT during playback) interrupts
-      cleanly with no stuck `speaking`: ____
-- [ ] Constants to record from this unit: sample rate the codec accepts
-      in this wiring ____ (target 16 kHz mono PCM16); mic gain setting
-      that gives sane levels ____; speaker volume/clarity notes ____
+- [ ] Give the FlowBot a task in FlowSynt: the screen says "Working", then
+      "Ready": ____
+- [ ] (later) It says "Finished" at the end, until you touch the screen: ____
+- [ ] Let it ask for an approval: "Waiting for you". Touching the screen
+      approves nothing: ____
+- [ ] A tap on the strip at the bottom says "This button has no task yet": ____
+- [ ] (later) Write a task for it in FlowSynt and tap again: it runs once: ____
+- [ ] A tap elsewhere does nothing. Taps land where the finger is, in all
+      four corners: ____
+- [ ] Restart the router: "Connecting to Wi-Fi", then the state again, by
+      itself. The face keeps moving meanwhile: ____
+- [ ] Hold the screen for five seconds: the setup page opens. Leave it: after
+      five minutes the device goes back to its Wi-Fi: ____
+- [ ] Remove the device in FlowSynt: it says "This device was removed. Add
+      it again in FlowSynt.": ____
 
-## 7. Network lifecycle (mock backend first)
+## 8. Numbers to record
 
-- [ ] Pairing → `creds=1` persisting across reboot (token set survives);
-      refresh rotation: force a 401 (restart mock / expire token) —
-      exactly one refresh + retry, no credential wipe: ____
-- [ ] Kill/restart the mock mid-voice-turn: heartbeat/reconnect counters
-      (`hb=`, `rec=`) advance, face stays responsive, device recovers
-      without reboot: ____
-- [ ] Revoke from the mock: live WS closes, credentials cleared, device
-      returns to provisioning on next boot: ____
-- [ ] TLS on (`wss://` + CA bundle): a wrong-CA or self-signed mock
-      endpoint is **rejected** (log line recorded) — verification must
-      not be silently downgraded: ____
-
-## 8. Memory & performance measurements to record
-
-No heap telemetry is printed by the current build beyond the diag line
-above — memory numbers in `STATUS.md` are *static/link-time* figures
-plus these on-device observations. Record:
-
-- [ ] `idf.py monitor` boot banner heap figures (if printed) / reset
-      reason line: ____
-- [ ] Sustained FPS on glass (time 100 face ticks or use LVGL period):
-      ____ FPS (target ≥30 at `LV_DISP_DEF_REFR_PERIOD 33`)
-- [ ] Flush timing: full-frame flush ms ____ ; partial-flush behaviour
-      under animation ____ (`s_flush_failures` must stay 0)
-- [ ] 10-min idle soak: diag counters stable, no monotonic heap/stack
-      growth visible in logs, no watchdog resets: ____
-- [ ] PSRAM actually probed at 8 MB (banner) — if 2 MB/quad found,
-      record and re-check `STATUS.md` memory headroom section: ____
+- [ ] Frames each second on the glass (target 30): ____
+- [ ] Time to draw the whole screen: ____ ms. `a part of the screen was not
+      drawn` never appears in the log: ____
+- [ ] One hour connected: no restart, and the face as smooth as before: ____
+- [ ] PSRAM found by the bootloader: ____ MB, type ____
 
 ## 9. Fail → record, don't thrash
 
 For every failure above record: step number, exact log excerpt, whether
 the vendor example (§2) passed, and whether a *config-only* change
 (octal→quad, console, baud) explains it. Board-dependent fixes land as
-a follow-up commit on this branch with the evidence attached — never by
-editing the frozen bundle silently. Update `docs/BOARD.md` ticks and
+their own commit with the evidence attached. Update `docs/BOARD.md` ticks and
 `STATUS.md` "Verified" only from these records.
 
-## Security notes for this checklist
+## Notes
 
-- The provisioning password is RNG-generated (32-char alphabet, ~40 bits
-  entropy), shown on the display, never logged; the SSID suffix derives
-  from the public MAC and is not a secret. The 5-minute window and AP
-  disable are enforced in firmware.
-- `fbcreds_cfg` is a dedicated partition flagged `encrypted`, but
-  **production credential encryption is outstanding**: NVS encryption
-  needs flash-encryption/HMAC eFuse keys that are not yet provisioned
-  per unit (see `docs/ARCHITECTURE.md`). Do not describe stored
-  credentials as production-encrypted until that milestone is verified
-  on hardware.
-- TLS verification stays on; the default backend URL
-  `https://flowsynt.invalid` is a placeholder that will fail DNS/TLS —
-  that failure is expected and must be handled by backoff, not by
-  disabling verification.
+- The setup password is random, new each time the page opens, shown only on the
+  screen. The Wi-Fi's name comes from the board's public address and is no secret.
+- The key and the Wi-Fi password are not encrypted in flash
+  (`docs/HARDWARE-BRINGUP.md` §6). Erase the flash before giving the board away,
+  and remove the device in FlowSynt.
+- Never turn certificate checks off to get past an error. Record it.

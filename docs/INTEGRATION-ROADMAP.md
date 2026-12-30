@@ -40,29 +40,21 @@ in `STATUS.md` (only that number may be claimed).
 **Exit:** spoken PTT turn on device produces transcript-shaped level
 counters; barge-in interrupts playback <1 frame late.
 
-## Phase 4 — Device transport against the mock
-1. Wi-Fi provisioning (runtime only) + NTP; HTTPS/WSS client with
-   `Authorization: Bearer` (never URL tokens)
-2. Pairing → persist device_id/tokens (NVS; encryption decision) →
-   capabilities/config/status round-trips
-3. Refresh-on-401 with atomic rotation; reconnect with capped
-   exponential backoff; revoked-device → re-pair state
-4. Voice turn end-to-end: PTT → `voice.start/audio/end` → transcript →
-   `agent.state` drives face; approval push → Approve/Deny tap → decision
-**Exit:** 1-hour mock soak incl. kill/restore server mid-turn (bring-up §6).
+## Phase 4 — Pairing and the connection
+The client, the Wi-Fi rules, the screen's texts and the touch rules are
+written and tested on a computer (`flowbot_device`, `STATUS.md`). On the
+board: `docs/FIRST-BOOT-HARDWARE-VALIDATION.md` §5 to §7.
+**Exit:** the board pairs with the real FlowSynt, follows a task, and comes
+back by itself after the router and the board were restarted.
 
 ## Phase 5 — Reliability
 Watchdogs, heap/stack watermarks, OTA updater + rollback proof,
 brownout/low-battery behaviour, cert rotation story.
 **Exit:** bring-up §7 signed with logs retained.
 
-## Phase 6 — Real FlowSynt adaptation (needs platform decisions)
-Resolve `API.md` open items: base URLs/`wss://`, TLS strategy, pairing
-& token lifetimes, audio format (PCM vs Opus), wake-word expectation.
-Adapt mock → real contract behind `protocol.h` (version bump if names
-change); re-run contract + fault suites against staging.
-**Exit:** device pairs to real service; approval authority semantics
-re-confirmed with platform owner (device presents, server decides).
+## Phase 6 — After protocol v1
+Voice (audio format, how a turn starts), and commands from the FlowBot to
+the device. Each needs a new part of `docs/API.md` first, on both sides.
 
 ## Phase 7 — Polish honestly labelled
 Settings/pairing touch UI, idle-vs-listening distinctness pass judged

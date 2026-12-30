@@ -14,12 +14,12 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libsdl2-dev python3
+          sudo apt-get install -y cmake libsdl2-dev libssl-dev python3
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic"
       - name: Build
         run: cmake --build build -j
-      - name: Test (face/paint/voice/hal/protocol/edge/lvgl-view cores + mock backend + contract + fault injection)
+      - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Render headless stills (default 320x240 landscape + portrait option)
         run: |
@@ -36,39 +36,20 @@ jobs:
             build/shots-square-png
 
   sanitizers:
-    # Host ASan/UBSan pass over the shared C core + tests (no SDL needed).
+    # The same build and tests with ASan and UBSan.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build and run tests under ASan/UBSan
+      - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y gcc
-          sudo apt-get update && sudo apt-get install -y gcc curl libsdl2-dev
-          mkdir -p build-san
-          sh third_party/fetch_lvgl.sh third_party/lvgl-src
-          LVGL_INC="-Ithird_party/lvgl-src -Ithird_party/lv_conf_host"
-          LVGL_SRC="$(find third_party/lvgl-src/src -name '*.c')"
-          # LVGL-free core suites (the shared core never requires LVGL).
-          CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude"
-          gcc $CFLAGS tests/test_face.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_face -lm
-          gcc $CFLAGS tests/test_voice.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_voice -lm
-          gcc $CFLAGS tests/test_hal.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_hal -lm
-          gcc $CFLAGS tests/test_protocol.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_proto -lm
-          gcc $CFLAGS tests/test_edge.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_edge -lm
-          gcc $CFLAGS tests/test_provisioning.c src/provisioning.c -o build-san/t_prov -lm
-          gcc $CFLAGS tests/test_lvgl_paint.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_paint -lm
-          # The REAL LVGL-gated view compiled with FB_HAVE_LVGL against the
-          # pinned sources (descriptor lifetime, dirty invalidation).
-          gcc $CFLAGS -DFB_HAVE_LVGL -DLV_CONF_INCLUDE_SIMPLE $LVGL_INC tests/test_lvgl_view.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c $LVGL_SRC -o build-san/t_view -lm
-          # SDL adapter under sanitizers too (dummy video driver; strict
-          # presentation path: update/copy failures would fail here).
-          gcc $CFLAGS -Isimulator -DFB_SIM_HAVE_SDL $(pkg-config --cflags sdl2) tests/test_sdl_adapter.c simulator/sdl_adapter.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_sdl -lm $(pkg-config --libs sdl2)
-          gcc $CFLAGS tests/test_json_client.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_jc -lm
-          gcc $CFLAGS tests/test_app.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_app -lm
-          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view && SDL_VIDEODRIVER=dummy ./build-san/t_sdl && ./build-san/t_prov && ./build-san/t_jc && ./build-san/t_app
-          python3 tests/test_mock_backend.py
-          python3 tests/test_protocol_contract.py
-          python3 tests/test_fault_injection.py
+          sudo apt-get update
+          sudo apt-get install -y cmake curl libsdl2-dev libssl-dev python3
+      - name: Build
+        run: |
+          cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          cmake --build build-san -j
+      - name: Test
+        run: SDL_VIDEODRIVER=dummy ctest --test-dir build-san --output-on-failure
 
   firmware:
     # Real ESP32-S3 compilation (pinned ESP-IDF). Compiling != running on
@@ -95,6 +76,13 @@ jobs:
           cp build/bootloader/bootloader.bin ../flash-bundle/partition_table/../bootloader/bootloader.bin 2>/dev/null || true
           cp build/partition_table/partition-table.bin ../flash-bundle/partition_table/partition-table.bin
           cp build/bootloader/bootloader.bin ../flash-bundle/bootloader/bootloader.bin
+          # Their licences ask that the texts go wherever the binary goes.
+          mkdir -p ../flash-bundle/licenses
+          cp ../LICENSE ../THIRD_PARTY_NOTICES.md ../flash-bundle/licenses/
+          cp "$IDF_PATH/LICENSE" ../flash-bundle/licenses/ESP-IDF.txt
+          cp "$IDF_PATH/docs/en/COPYRIGHT.rst" ../flash-bundle/licenses/ESP-IDF-COPYRIGHT.rst
+          cp managed_components/espressif__esp_websocket_client/LICENSE ../flash-bundle/licenses/esp_websocket_client.txt
+          cp managed_components/lvgl__lvgl/LICENCE.txt ../flash-bundle/licenses/LVGL.txt
           cat > ../flash-bundle/FLASHING.md <<'EOF2'
           # FlowBot firmware flash bundle (ESP32-S3, 16 MB)
           Requires esptool: `pip install esptool`
@@ -105,7 +93,7 @@ jobs:
              (addresses: bootloader 0x0, partitions 0x8000, app 0x20000)
           4. Open serial monitor at 115200 baud; first boot with no Wi-Fi
              credentials opens the FlowBot-XXXX setup AP (password shown
-             on the device display, 5-minute window).
+             on the device display). See docs/FIRST-BOOT-HARDWARE-VALIDATION.md.
           WARNING: not yet verified on physical hardware.
           EOF2
       - uses: actions/upload-artifact@v7

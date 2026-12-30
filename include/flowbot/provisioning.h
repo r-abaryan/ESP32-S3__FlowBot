@@ -1,91 +1,63 @@
 /*
- * Wi-Fi provisioning + device pairing state machine (hardware-free).
+ * When the device opens its Wi-Fi page, and which Wi-Fi it joins.
  *
- * Platform adapters (ESP-IDF SoftAP/STA, simulator) drive this FSM with
- * events and execute its commands (start AP, connect STA, save
- * credentials). The machine owns no radio and no storage: persistence
- * goes through callbacks, exactly like fb_client_t's credential store.
- *
- * Flow: UNPROVISIONED -> AP_MODE (user joins FlowBot-XXXX AP, submits
- * SSID/password + pairing code) -> CONNECTING -> CONNECTED ->
- * PAIRING (device client pairs) -> ONLINE. Fallbacks: bad credentials
- * -> AP_MODE (config portal again) with attempt counting; no stored
- * credentials at boot -> AP_MODE; stored credentials -> CONNECTING.
+ * It has no radio and no storage: the platform tells it what happened and
+ * carries out the commands it gives. Pairing with FlowSynt is not its
+ * concern (device_client.h).
  */
 #ifndef FLOWBOT_PROVISIONING_H
 #define FLOWBOT_PROVISIONING_H
 
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define FB_PROV_SSID_MAX 64
-#define FB_PROV_PASS_MAX 128
-#define FB_PROV_CODE_MAX 64
-#define FB_PROV_MAX_ATTEMPTS 5
+#define FB_WIFI_SSID_MAX 33     /* 32 bytes (IEEE 802.11) */
+#define FB_WIFI_PASSWORD_MAX 65 /* 63 characters, or 64 hex digits (WPA2) */
+/* The platform carries them out after each event, which gives two at most. */
+#define FB_WIFI_COMMANDS_MAX 4
 
 typedef enum {
-    FB_PROV_UNPROVISIONED = 0, /* nothing stored */
-    FB_PROV_AP_MODE,            /* config portal open */
-    FB_PROV_CONNECTING,         /* STA associating */
-    FB_PROV_CONNECTED,          /* IP up, not yet paired/online */
-    FB_PROV_PAIRING,            /* device pairing in progress */
-    FB_PROV_ONLINE,             /* paired + connected */
-    FB_PROV_ERROR,              /* gave up; inspect via reset */
-} fb_prov_state_t;
+    FB_WIFI_SETUP = 0,  /* the device's own Wi-Fi and page are open */
+    FB_WIFI_CONNECTING,
+    FB_WIFI_CONNECTED,
+} fb_wifi_state_t;
 
 typedef enum {
-    FB_PROV_EV_BOOT_NO_CREDS = 1,
-    FB_PROV_EV_BOOT_WITH_CREDS,
-    FB_PROV_EV_PORTAL_SUBMIT,   /* ssid/password(/pairing_code) posted */
-    FB_PROV_EV_STA_CONNECTED,
-    FB_PROV_EV_STA_FAILED,      /* auth/timeout failure */
-    FB_PROV_EV_PAIR_OK,
-    FB_PROV_EV_PAIR_FAILED,
-    FB_PROV_EV_DISCONNECTED,    /* lost association while connected */
-    FB_PROV_EV_RESET,           /* factory reset request */
-} fb_prov_event_t;
-
-typedef enum {
-    FB_PROV_CMD_NONE = 0,
-    FB_PROV_CMD_START_AP,
-    FB_PROV_CMD_STOP_AP,
-    FB_PROV_CMD_CONNECT_STA,    /* use pending ssid/pass */
-    FB_PROV_CMD_SAVE_CREDS,     /* persist pending ssid/pass (+code) */
-    FB_PROV_CMD_CLEAR_CREDS,    /* wipe stored credentials */
-    FB_PROV_CMD_START_PAIRING,  /* use pending pairing code */
-} fb_prov_cmd_t;
+    FB_WIFI_OPEN_SETUP = 1,
+    FB_WIFI_CLOSE_SETUP,
+    FB_WIFI_JOIN, /* `ssid` with `password` */
+    FB_WIFI_SAVE, /* they worked: keep them over a restart */
+} fb_wifi_command_t;
 
 typedef struct {
-    fb_prov_state_t state;
-    char ssid[FB_PROV_SSID_MAX];
-    char password[FB_PROV_PASS_MAX];
-    char pairing_code[FB_PROV_CODE_MAX];
-    bool have_creds;
-    bool have_pairing_code;
-    uint32_t attempts;          /* consecutive STA failures */
-    uint32_t connects;          /* successful associations */
-    /* One-shot command queue (platform drains after each event). */
-    fb_prov_cmd_t pending_cmds[8];
-    size_t pending_count;
-} fb_prov_t;
+    fb_wifi_state_t state;
+    char ssid[FB_WIFI_SSID_MAX];
+    char password[FB_WIFI_PASSWORD_MAX];
+    bool proven;  /* this Wi-Fi has worked, so a failure means that it is away */
+    bool refused; /* the Wi-Fi typed last did not work */
+    int failures; /* of a Wi-Fi that is not proven */
+    fb_wifi_command_t commands[FB_WIFI_COMMANDS_MAX];
+    int command_count;
+} fb_wifi_t;
 
-void fb_prov_init(fb_prov_t *p, bool have_stored_creds,
-                  const char *stored_ssid);
-/* Feed one event. `ssid/pass/code` apply to PORTAL_SUBMIT. Returns the
- * new state. Commands accumulate in pending_cmds for the platform. */
-fb_prov_state_t fb_prov_handle(fb_prov_t *p, fb_prov_event_t ev,
-                               const char *ssid, const char *password,
-                               const char *pairing_code);
-/* Drain one pending command (FIFO). FB_PROV_CMD_NONE when empty. */
-fb_prov_cmd_t fb_prov_next_cmd(fb_prov_t *p);
-const char *fb_prov_state_name(fb_prov_state_t s);
-/* STA credentials are secrets: wipe password/code from RAM. */
-void fb_prov_wipe_secrets(fb_prov_t *p);
+/* ssid, password: what FB_WIFI_SAVE kept, or NULL for a new device. */
+void fb_wifi_init(fb_wifi_t *wifi, const char *ssid, const char *password);
+/* The page was sent. No ssid: keep the Wi-Fi it has, for a new code only.
+ * False when it has none, or a value is too long. */
+bool fb_wifi_submitted(fb_wifi_t *wifi, const char *ssid, const char *password);
+void fb_wifi_up(fb_wifi_t *wifi);
+/* The connection ended, or could not be made. */
+void fb_wifi_down(fb_wifi_t *wifi);
+/* The owner asks for the page, or the device needs a code. */
+void fb_wifi_open_setup(fb_wifi_t *wifi);
+/* Nobody used the page. It stays open on a device that has no Wi-Fi yet. */
+void fb_wifi_leave_setup(fb_wifi_t *wifi);
+/* The next command to carry out. False when there is none. */
+bool fb_wifi_next_command(fb_wifi_t *wifi, fb_wifi_command_t *command);
 
 #ifdef __cplusplus
 }
