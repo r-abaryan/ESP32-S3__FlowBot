@@ -54,7 +54,7 @@ breaking the other.
 | `hello_ack` | `device_id`, `name` (the FlowBot's) | First, once connected |
 | `agent.state` | `state`, `text` | Next, and each time it changes |
 | `notification` | `id`, `kind` (`finished`, `partial`, `failed`), `text` | When a task ends, after the `agent.state` that says so. The device shows it until the next state or a touch |
-| `button.result` | `id` of the press, `result` (`started`, `busy`, `stopped`, `limit`, or `no_task` when the owner wrote none) | After a press |
+| `button.result` | `id` of the press, `result` (below) | After a press |
 | `error` | `code` (`bad_message`, `unknown_type`, `unsupported_version`) | After a message it did not take. The connection stays open |
 
 | `state` | `text` | The FlowBot |
@@ -66,12 +66,27 @@ breaking the other.
 The texts never name a task, a file or a person: anyone in the room can read the
 screen. A device that was away gets the state as it is now, not the notices it missed.
 
+| `result` | What it means |
+|---|---|
+| `started` | The press started a task, now or when it was sent before |
+| `busy` | A task is under way, also while it waits for the owner or is paused |
+| `stopped` | The owner stopped the FlowBot |
+| `wait` | Less than 30 seconds since the button last started a task |
+| `limit` | A limit is reached, such as the number of starts a day |
+| `no_task` | The owner has written no task for the button |
+| `failed` | FlowSynt could not start it |
+
 ### From the device
 
 | `type` | Fields | When |
 |---|---|---|
 | `hello` | `board`, `firmware`, `battery` (percent, or null) | Once connected |
 | `button` | `id`: new for each press, the same when it is sent again | The owner's button. FlowSynt starts the task that the owner wrote for it |
+
+**Send a press again only when no answer came**, with the same `id`. For 48 hours FlowSynt
+remembers a press that started a task, and answers `started` without starting another. It
+does not remember any other: every other `result` is an answer, and the same press sent
+again after it may start a task. A new touch is a new press.
 
 A message is at most 1,024 bytes. `board` and `firmware` have 1 to 40 characters of
 printable ASCII, also when pairing.

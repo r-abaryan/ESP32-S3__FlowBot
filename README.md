@@ -10,9 +10,10 @@ A small touchscreen companion for your desk. It pairs with one of your FlowBots 
 
 - **Shows the FlowBot's state at a glance**: ready, working, waiting for you, paused or stopped.
 - **Connects by itself.** You pair it once with a short code. After a restart or a lost connection it comes back alone.
+- **Tells you when a task ends**: finished, partly finished or failed, until you touch the screen.
 - **Never decides for you.** When the FlowBot needs an approval, the device only says so. You approve in FlowSynt.
 
-Later, when FlowSynt offers them: a notice when a task ends, and a task of your own on the device's button. Voice comes after that.
+Next, once FlowSynt offers it: a task of your own on the device's button. Voice comes after that.
 
 ## Where it stands
 

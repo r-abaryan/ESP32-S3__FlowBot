@@ -128,8 +128,18 @@ static void test_button(void) {
     state(FB_STATE_THINKING, "Working");
     pressed(FB_PRESS_BUSY);
     CHECK(shows(FB_STATE_THINKING, "Already working", "Weather bot"), "busy");
+    state(FB_STATE_APPROVAL, "Waiting for you");
+    pressed(FB_PRESS_BUSY);
+    CHECK(shows(FB_STATE_APPROVAL, "Waiting for you", "Weather bot"), "busy, but it still says that it waits");
+    state(FB_STATE_IDLE, "Paused");
+    pressed(FB_PRESS_BUSY);
+    CHECK(shows(FB_STATE_IDLE, "Paused", "Weather bot"), "or that it is paused");
     pressed(FB_PRESS_NO_TASK);
     CHECK(shows(FB_STATE_IDLE, "This button has no task yet", "Weather bot"), "no task");
+    pressed(FB_PRESS_WAIT);
+    CHECK(shows(FB_STATE_IDLE, "Just started. Try again soon", "Weather bot"), "too soon");
+    pressed(FB_PRESS_FAILED);
+    CHECK(shows(FB_STATE_ERROR, "Could not start. Press again.", "Weather bot"), "FlowSynt could not start it");
     pressed(FB_PRESS_STOPPED);
     CHECK(shows(FB_STATE_IDLE, "This FlowBot is stopped", "Weather bot"), "stopped");
     pressed(FB_PRESS_LIMIT);

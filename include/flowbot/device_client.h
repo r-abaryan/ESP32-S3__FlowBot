@@ -25,6 +25,7 @@ extern "C" {
 #define FB_CLIENT_LABEL_MAX 41  /* board, firmware: 40 characters */
 #define FB_CLIENT_NAME_MAX 256
 #define FB_CLIENT_TEXT_MAX 64
+#define FB_CLIENT_PRESS_MAX 24  /* 8 hexadecimal digits, a dash, a count */
 #define FB_CLIENT_MESSAGE_MAX 1024
 
 typedef struct {
@@ -63,8 +64,11 @@ typedef enum {
     FB_PRESS_STARTED,
     FB_PRESS_BUSY,
     FB_PRESS_STOPPED,
+    FB_PRESS_WAIT, /* too soon after the last start */
     FB_PRESS_LIMIT,
     FB_PRESS_NO_TASK,
+    FB_PRESS_FAILED, /* FlowSynt could not start it */
+    FB_PRESS_RESULTS,
 } fb_press_t;
 
 typedef enum {
@@ -105,6 +109,7 @@ typedef struct {
     uint32_t failures; /* in a row: each doubles the wait */
     uint64_t retry_at_ms;
     uint32_t presses;
+    char press[FB_CLIENT_PRESS_MAX]; /* the last one's ID, until its answer */
 
     /* For the diagnostics line. */
     uint32_t unreadable;    /* messages from FlowSynt that were none */

@@ -35,6 +35,11 @@
       {"v": 1, "type": "notification", "id": "run-3", "kind": "failed", "text": "Stopped. Look in FlowSynt"},
       {"v": 1, "type": "button.result", "id": "press-1", "result": "started"},
       {"v": 1, "type": "button.result", "id": "press-2", "result": "no_task"},
+      {"v": 1, "type": "button.result", "id": "press-3", "result": "busy"},
+      {"v": 1, "type": "button.result", "id": "press-4", "result": "stopped"},
+      {"v": 1, "type": "button.result", "id": "press-5", "result": "wait"},
+      {"v": 1, "type": "button.result", "id": "press-6", "result": "limit"},
+      {"v": 1, "type": "button.result", "id": "press-7", "result": "failed"},
       {"v": 1, "type": "error", "code": "bad_message"}
     ],
     "invalid": [

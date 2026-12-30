@@ -28,7 +28,7 @@
       {"type": "object", "required": ["v", "type", "id", "kind", "text"],
         "properties": {"v": {"const": 1}, "type": {"const": "notification"}, "id": {"$ref": "#/$defs/id"}, "kind": {"enum": ["finished", "partial", "failed"]}, "text": {"$ref": "#/$defs/label"}}},
       {"type": "object", "required": ["v", "type", "id", "result"],
-        "properties": {"v": {"const": 1}, "type": {"const": "button.result"}, "id": {"$ref": "#/$defs/id"}, "result": {"enum": ["started", "busy", "stopped", "limit", "no_task"]}}},
+        "properties": {"v": {"const": 1}, "type": {"const": "button.result"}, "id": {"$ref": "#/$defs/id"}, "result": {"enum": ["started", "busy", "stopped", "wait", "limit", "no_task", "failed"]}}},
       {"type": "object", "required": ["v", "type", "code"],
         "properties": {"v": {"const": 1}, "type": {"const": "error"}, "code": {"enum": ["bad_message", "unknown_type", "unsupported_version"]}}}
     ]},

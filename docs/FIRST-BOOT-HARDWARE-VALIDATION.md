@@ -134,17 +134,19 @@ code works once and for 15 minutes.
 
 ## 7. Daily use
 
-FlowSynt sends notices, and has a task for the button, only from its next
-version on. Until then "Finished" does not appear, and the button always
-answers "This button has no task yet". Those parts are marked (later).
+FlowSynt has a task for the button only from its next version on. Until then
+the button always answers "This button has no task yet". Those parts are
+marked (later).
 
 - [ ] Give the FlowBot a task in FlowSynt: the screen says "Working", then
       "Ready": ____
-- [ ] (later) It says "Finished" at the end, until you touch the screen: ____
+- [ ] It says "Finished" at the end, until you touch the screen: ____
 - [ ] Let it ask for an approval: "Waiting for you". Touching the screen
       approves nothing: ____
 - [ ] A tap on the strip at the bottom says "This button has no task yet": ____
 - [ ] (later) Write a task for it in FlowSynt and tap again: it runs once: ____
+- [ ] (later) Tap again within 30 seconds of that start, once it is done: "Just
+      started. Try again soon", and nothing runs: ____
 - [ ] A tap elsewhere does nothing. Taps land where the finger is, in all
       four corners: ____
 - [ ] Restart the router: "Connecting to Wi-Fi", then the state again, by

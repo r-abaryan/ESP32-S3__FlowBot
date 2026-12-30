@@ -240,18 +240,26 @@ static void received_notice(fb_client_t *client, const char *message) {
     tell(client, &event);
 }
 
+/* Only the answer to the last press counts: a late one is about something the
+ * person has pressed again since. */
 static void received_press(fb_client_t *client, const char *message) {
-    static const char *const results[] = {
+    static const char *const results[FB_PRESS_RESULTS] = {
         [FB_PRESS_STARTED] = "started",
         [FB_PRESS_BUSY] = "busy",
         [FB_PRESS_STOPPED] = "stopped",
+        [FB_PRESS_WAIT] = "wait",
         [FB_PRESS_LIMIT] = "limit",
         [FB_PRESS_NO_TASK] = "no_task",
+        [FB_PRESS_FAILED] = "failed",
     };
     fb_client_event_t event = {.kind = FB_CLIENT_EV_PRESS};
-    char result[16];
-    if (!fb_json_get(message, "result", result, sizeof(result))) return;
-    int place = place_of(result, results, 5);
+    char id[FB_CLIENT_PRESS_MAX], result[16];
+    if (!client->press[0] || !fb_json_get(message, "id", id, sizeof(id)) ||
+        strcmp(id, client->press) != 0 ||
+        !fb_json_get(message, "result", result, sizeof(result)))
+        return;
+    client->press[0] = '\0';
+    int place = place_of(result, results, FB_PRESS_RESULTS);
     if (place < 0) return;
     event.press = (fb_press_t)place;
     tell(client, &event);
@@ -286,10 +294,11 @@ void fb_client_received(fb_client_t *client, const char *message,
 bool fb_client_press(fb_client_t *client) {
     if (client->link != FB_LINK_ONLINE) return false;
     /* Random as well as counted: the count starts again at each restart. */
+    snprintf(client->press, sizeof(client->press), "%08" PRIx32 "-%" PRIu32,
+             client->platform.random(client->platform.ctx), ++client->presses);
     char message[96];
     snprintf(message, sizeof(message),
-             "{\"v\":1,\"type\":\"" FB_MSG_BUTTON "\",\"id\":\"%08" PRIx32 "-%" PRIu32 "\"}",
-             client->platform.random(client->platform.ctx), ++client->presses);
+             "{\"v\":1,\"type\":\"" FB_MSG_BUTTON "\",\"id\":\"%s\"}", client->press);
     return client->platform.send(client->platform.ctx, message);
 }
 

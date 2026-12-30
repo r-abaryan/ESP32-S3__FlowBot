@@ -95,9 +95,20 @@ def test_a_day(binary, folder):
             check(device.shows(online("Finished", "success")), "the button's task finished")
         presses = [message["id"] for message in received(server, "button", 2)]
         check(len(set(presses)) == 2, "each press has an ID of its own")
+        for result, line in (("no_task", online("This button has no task yet")),
+                             ("wait", online("Just started. Try again soon")),
+                             ("limit", online("Today's limit is reached")),
+                             ("failed", online("Could not start. Press again.", "error")),
+                             ("stopped", online("This FlowBot is stopped"))):
+            flowsynt.answer_presses_with(result)
+            device.say("button")
+            check(device.shows(line), f"a press answered {result}")
+        flowsynt.answer_presses_with(None)
 
         flowsynt.show("thinking", "Working")
         check(device.shows(online("Working", "thinking")), "working")
+        device.say("button")
+        check(device.shows(online("Already working", "thinking")), "a press while it works")
         flowsynt.connection.cut()
         check(device.shows("[idle] Connecting to FlowSynt | Hold the screen to change the Wi-Fi."),
               "without a connection it shows nothing old")

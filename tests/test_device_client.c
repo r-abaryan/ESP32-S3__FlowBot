@@ -259,8 +259,6 @@ static void test_messages(void) {
               strcmp(last.text, "Waiting for you") == 0, "a state");
     fb_client_received(&client, "{\"v\":1,\"type\":\"notification\",\"id\":\"run-1\",\"kind\":\"failed\",\"text\":\"Failed\"}", 0);
     CHECK(last.kind == FB_CLIENT_EV_NOTICE && last.notice == FB_NOTICE_FAILED && strcmp(last.text, "Failed") == 0, "a notice");
-    fb_client_received(&client, "{\"v\":1,\"type\":\"button.result\",\"id\":\"x\",\"result\":\"no_task\"}", 0);
-    CHECK(last.kind == FB_CLIENT_EV_PRESS && last.press == FB_PRESS_NO_TASK, "the answer to a press");
 
     static const char *const ignored[] = {
         "{\"v\":1,\"type\":\"approval.request\",\"id\":\"card-1\"}",
@@ -281,7 +279,19 @@ static void test_messages(void) {
     CHECK(client.unreadable == 6 && client.refused == 1, "and is counted");
 }
 
+static void answered(fb_client_t *client, const char *id, const char *result) {
+    char message[128];
+    snprintf(message, sizeof(message),
+             "{\"v\":1,\"type\":\"button.result\",\"id\":\"%s\",\"result\":\"%s\"}", id, result);
+    fb_client_received(client, message, 0);
+}
+
 static void test_button(void) {
+    static const struct { const char *result; fb_press_t press; } results[] = {
+        {"started", FB_PRESS_STARTED}, {"busy", FB_PRESS_BUSY}, {"stopped", FB_PRESS_STOPPED},
+        {"wait", FB_PRESS_WAIT}, {"limit", FB_PRESS_LIMIT}, {"no_task", FB_PRESS_NO_TASK},
+        {"failed", FB_PRESS_FAILED},
+    };
     fb_client_t client;
     start(&client);
     CHECK(!fb_client_press(&client), "no press without a connection");
@@ -290,6 +300,32 @@ static void test_button(void) {
     CHECK(fb_client_press(&client) &&
               strcmp(net.sent, "{\"v\":1,\"type\":\"button\",\"id\":\"00000abc-1\"}") == 0, "a press");
     CHECK(fb_client_press(&client) && strstr(net.sent, "00000abc-2"), "each has an ID of its own");
+
+    int before = events;
+    answered(&client, "00000abc-1", "no_task");
+    answered(&client, "00000abc-20", "no_task");
+    CHECK(events == before, "an answer to another press than the last says nothing");
+    answered(&client, "00000abc-2", "no_task");
+    CHECK(events == before + 1 && last.kind == FB_CLIENT_EV_PRESS && last.press == FB_PRESS_NO_TASK, "its own does");
+    answered(&client, "00000abc-2", "busy");
+    answered(&client, "", "busy");
+    CHECK(events == before + 1, "once");
+
+    CHECK(sizeof(results) / sizeof(results[0]) == FB_PRESS_RESULTS, "every result is tested");
+    for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+        fb_client_press(&client);
+        answered(&client, client.press, results[i].result);
+        CHECK(last.press == results[i].press, results[i].result);
+    }
+    before = events;
+    fb_client_press(&client);
+    answered(&client, client.press, "maybe");
+    CHECK(events == before, "a result it does not know says nothing");
+
+    net.random = UINT32_MAX;
+    client.presses = UINT32_MAX - 1;
+    fb_client_press(&client);
+    CHECK(strstr(net.sent, "\"ffffffff-4294967295\""), "the longest ID is sent whole");
     fb_client_closed(&client, 0, 0, 0);
     CHECK(!fb_client_press(&client), "nor after the connection ended");
 }
@@ -301,12 +337,13 @@ static bool survives(fb_client_t *client, const char *bytes, size_t length) {
     memcpy(message, bytes, length);
     message[length] = '\0';
     last.text[0] = '\0';
+    snprintf(client->press, sizeof(client->press), "press-1"); /* always one to answer */
     fb_client_received(client, message, 0);
     free(message);
     return strcmp(client->key, "key-1") == 0 && net.saves == 0 && net.closes == 0 &&
            client->link == FB_LINK_ONLINE &&
            (unsigned)last.state < FB_STATE_COUNT && (unsigned)last.notice <= FB_NOTICE_FAILED &&
-           (unsigned)last.press <= FB_PRESS_NO_TASK &&
+           (unsigned)last.press < FB_PRESS_RESULTS &&
            memchr(last.text, '\0', sizeof(last.text)) != NULL;
 }
 
@@ -347,8 +384,9 @@ static void test_hostile_messages(void) {
     CHECK(good, "no broken message ends the connection, touches the key or shows what it does not know");
 
     /* A value that is far longer than its place, plain and escaped. */
-    static const char *const types[] = {"hello_ack", "agent.state", "notification", "button.result", "x"};
-    static const char *const fields[] = {"name", "state", "text", "kind", "result", "v", "type"};
+    static const char *const types[] = {"hello_ack", "agent.state", "notification", "button.result",
+                                        "button.result\",\"id\":\"press-1", "x"};
+    static const char *const fields[] = {"name", "state", "text", "kind", "result", "id", "v", "type"};
     static const char *const fillers[] = {"x", "\\n", "\\u0041"};
     good = true;
     for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)

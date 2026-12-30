@@ -91,16 +91,28 @@ def messages(server, device):
     server.request("POST", "/mock/state", {"state": "idle", "text": "Ready"})
     check(connection.message()["state"] == "idle", "the same state is not told twice")
 
+    results = next(one for one in named("fromFlowSynt")["oneOf"] if "result" in one["properties"])["properties"]["result"]["enum"]
+    for result in (one for one in results if one != "started"):
+        server.request("POST", "/mock/button", {"result": result})
+        connection.send({"v": 1, "type": "button", "id": f"press-{result}"})
+        answer = connection.message()
+        check(fits(answer, named("fromFlowSynt")) and answer["result"] == result, f"a press is answered {result}")
+    server.request("POST", "/mock/button", {"result": None})
+
     connection.send({"v": 1, "type": "hello", "board": "test", "firmware": "0.0.0", "battery": None})
-    connection.send({"v": 1, "type": "button", "id": "press-1"})
+    connection.send({"v": 1, "type": "button", "id": "press-0"})
     answers = [connection.message() for _ in range(4)]
     check([answer["type"] for answer in answers] == ["button.result", "agent.state", "agent.state", "notification"]
-          and all(fits(answer, named("fromFlowSynt")) for answer in answers), "a press starts the task, and its end is told")
+          and all(fits(answer, named("fromFlowSynt")) for answer in answers) and answers[0]["result"] == "started",
+          "the press that was refused, sent again, starts the task, and its end is told")
     # A connection's messages are answered in order: whatever the press started would come before the ping's answer.
-    connection.send({"v": 1, "type": "button", "id": "press-1"})
+    server.request("POST", "/mock/button", {"result": "limit"})
+    connection.send({"v": 1, "type": "button", "id": "press-0"})
     connection.frame(b"beat", opcode=0x9)
-    check(connection.message()["type"] == "button.result" and connection.receive() == (0xA, b"beat"),
-          "the same press again starts nothing, and a ping is answered")
+    check(connection.message() == {"v": 1, "type": "button.result", "id": "press-0", "result": "started"}
+          and connection.receive() == (0xA, b"beat"),
+          "a press that started the task is answered so again and starts nothing, and a ping is answered")
+    server.request("POST", "/mock/button", {"result": None})
     server.request("POST", "/mock/notify", {"kind": "failed", "text": "Failed"})
     check(connection.message()["type"] == "notification", "a result is told")
     return connection

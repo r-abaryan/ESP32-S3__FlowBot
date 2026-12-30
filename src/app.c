@@ -100,10 +100,16 @@ static fb_state_t notice_face(fb_notice_t kind) {
 static void handle_press(fb_app_t *app, fb_press_t press) {
     switch (press) {
     case FB_PRESS_STARTED: return; /* the FlowBot's state says it */
-    case FB_PRESS_BUSY: notice(app, app->state, "Already working"); return;
+    case FB_PRESS_BUSY:
+        /* "Waiting for you" and "Paused" say more than this would. */
+        if (app->state == FB_STATE_THINKING) notice(app, app->state, "Already working");
+        return;
     case FB_PRESS_STOPPED: notice(app, FB_STATE_IDLE, "This FlowBot is stopped"); return;
+    case FB_PRESS_WAIT: notice(app, FB_STATE_IDLE, "Just started. Try again soon"); return;
     case FB_PRESS_LIMIT: notice(app, FB_STATE_IDLE, "Today's limit is reached"); return;
     case FB_PRESS_NO_TASK: notice(app, FB_STATE_IDLE, "This button has no task yet"); return;
+    case FB_PRESS_FAILED: notice(app, FB_STATE_ERROR, "Could not start. Press again."); return;
+    case FB_PRESS_RESULTS: return;
     }
 }
 
