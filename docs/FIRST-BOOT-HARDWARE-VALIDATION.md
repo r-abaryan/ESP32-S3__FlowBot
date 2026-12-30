@@ -75,6 +75,8 @@ Offsets (`firmware/partitions.csv`): bootloader `0x0`, partition table `0x8000`,
 ## 5. First start
 
 A new board has no Wi-Fi and no key, so it opens its setup page at once.
+Until someone sends that page it saves nothing and uses no key slot, so this
+part can be repeated as often as needed.
 
 The log says, in this order: the drivers' lines (`ILI9341V SPI init issued`,
 `FT6336G chip id`), `portal: setup page open on FlowBot-XXXX` and
@@ -90,8 +92,25 @@ The log says, in this order: the drivers' lines (`ILI9341V SPI init issued`,
       192.168.4.1", and "Press Add device in FlowSynt to get a code."
       All of it readable: ____
 - [ ] The password is on the screen and **not** in the log: ____
+- [ ] `espefuse.py --chip esp32s3 summary`: `BLOCK_KEY5` is empty and its
+      purpose is `USER`. Anything else: stop here and record it. ____
+
+The log also has `NVS has not been initialized` from `phy_init`. That is
+right on a new board: there is no storage yet.
 
 ## 6. Wi-Fi and pairing
+
+**The first page that is sent makes the board's key, for good.** Go on only
+when §2 to §5 are ticked: the screen, the touch and the memory work. Send the
+page the first time with a made-up Wi-Fi, so that the key is proven before the
+board gets a real password.
+
+- [ ] Without the tick in "Let this board make its own key" the page is not
+      sent: ____
+- [ ] With it and a made-up Wi-Fi: after a few tries the page opens again,
+      now without that box: ____
+- [ ] `espefuse.py --chip esp32s3 summary`: `BLOCK_KEY5` has the purpose
+      `HMAC_UP` and cannot be read. Slots 0 to 4 are still empty: ____
 
 In FlowSynt: the FlowBot's settings, Connections, Device, "Add device". The
 code works once and for 15 minutes.
@@ -108,6 +127,10 @@ code works once and for 15 minutes.
       the FlowBot's state with its name under it. FlowSynt shows the device
       as connected. The device's own Wi-Fi is gone. ____
 - [ ] Unplug it and plug it in: it comes back without a code: ____
+- [ ] A copy of what it saved (`esptool.py --chip esp32s3 read_flash 0x9000
+      0xa000 saved.bin`) contains neither the Wi-Fi's name nor its password.
+      Delete the copy afterwards: ____
+- [ ] Flash the bundle again without erasing: it comes back without a code: ____
 
 ## 7. Daily use
 
@@ -151,7 +174,7 @@ their own commit with the evidence attached. Update `docs/BOARD.md` ticks and
 
 - The setup password is random, new each time the page opens, shown only on the
   screen. The Wi-Fi's name comes from the board's public address and is no secret.
-- The key and the Wi-Fi password are not encrypted in flash
-  (`docs/HARDWARE-BRINGUP.md` §6). Erase the flash before giving the board away,
+- What the board saves is encrypted, but another program on the same board could
+  read it (`docs/ARCHITECTURE.md`). Erase the flash before giving the board away,
   and remove the device in FlowSynt.
 - Never turn certificate checks off to get past an error. Record it.

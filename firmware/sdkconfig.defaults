@@ -11,10 +11,12 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # credentials must never be committed. Provision them at runtime
 # (see docs/API.md pairing flow and docs/ARCHITECTURE.md security).
 # --- Security / transport (hardware-independent defaults) ---
-# NVS encryption: CONFIG_NVS_ENCRYPTION (IDF 5.3.2, menu NVS) depends on
-# SECURE_FLASH_ENC_ENABLED || SOC_HMAC_SUPPORTED and is therefore NOT
-# enabled by default here: the device's key and the Wi-Fi password are kept
-# unencrypted in the nvs partition (see docs/HARDWARE-BRINGUP.md).
+# What the board saves is encrypted with a key inside the chip (main/storage.c).
+# Slot 5, always: another one would lose what is saved. Flash encryption cannot
+# use slot 5 (a fault of the chip), so 0 to 4 stay free for it.
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
+CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 # (esp_websocket_client 1.9 has no such Kconfig in IDF 5.3.2; default WS

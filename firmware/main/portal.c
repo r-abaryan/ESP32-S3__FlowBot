@@ -17,19 +17,23 @@ static const char *TAG = "portal";
 
 /* Three short fields, of which each byte may take three when encoded. */
 #define BODY_MAX 1024
-#define PASSWORD_LENGTH 8 /* the least that WPA2 takes */
+/* The home Wi-Fi's password travels over this Wi-Fi. Someone who records it
+ * can try passwords for as long as they like: 60 random bits are too many. */
+#define PASSWORD_LENGTH 12
 
 static httpd_handle_t s_server;
 static char s_ssid[FB_WIFI_SSID_MAX];
 static char s_password[PASSWORD_LENGTH + 1];
+static bool s_needs_key;
 
-static const char PAGE[] =
+static const char PAGE_START[] =
     "<!doctype html><html lang=en><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>FlowBot setup</title>"
     "<style>body{font:18px system-ui;max-width:24em;margin:2em auto;padding:0 1em}"
     "label{display:block;margin:1em 0}input,button{font:inherit;width:100%;"
-    "box-sizing:border-box;padding:.5em}small{color:#666}</style>"
+    "box-sizing:border-box;padding:.5em}[type=checkbox]{width:auto}"
+    "small{display:block;color:#666}</style>"
     "<h1>FlowBot setup</h1><form method=post action=/submit>"
     "<label>Wi-Fi name<input name=ssid maxlength=32 autocapitalize=none autocorrect=off>"
     "<small>Leave it empty to keep the Wi-Fi it has.</small></label>"
@@ -37,8 +41,15 @@ static const char PAGE[] =
     "<label>Code from FlowSynt<input name=code maxlength=40 autocapitalize=characters "
     "autocomplete=off placeholder=XXXX-XXXX>"
     "<small>Press Add device in your FlowBot's Connections. "
-    "Leave it empty if this device is already added.</small></label>"
-    "<button>Connect</button></form></html>";
+    "Leave it empty if this device is already added.</small></label>";
+
+static const char PAGE_KEY[] =
+    "<label><input type=checkbox name=make_key value=yes required> "
+    "Let this board make its own key"
+    "<small>It encrypts what the board saves. The board makes it once and it stays "
+    "in the chip for good. You never need to know it.</small></label>";
+
+static const char PAGE_END[] = "<button>Connect</button></form></html>";
 
 static const char DONE[] =
     "<!doctype html><html lang=en><meta charset=utf-8>"
@@ -53,7 +64,10 @@ static esp_err_t refuse(httpd_req_t *request, const char *status, const char *wh
 
 static esp_err_t show_page(httpd_req_t *request) {
     httpd_resp_set_type(request, "text/html");
-    return httpd_resp_send(request, PAGE, sizeof(PAGE) - 1);
+    esp_err_t sent = httpd_resp_sendstr_chunk(request, PAGE_START);
+    if (sent == ESP_OK && s_needs_key) sent = httpd_resp_sendstr_chunk(request, PAGE_KEY);
+    if (sent == ESP_OK) sent = httpd_resp_sendstr_chunk(request, PAGE_END);
+    return sent == ESP_OK ? httpd_resp_sendstr_chunk(request, NULL) : sent;
 }
 
 /* The whole body: a part of it would hold a part of a password. A phone that
@@ -68,6 +82,12 @@ static bool read_body(httpd_req_t *request, char *body) {
     return true;
 }
 
+static bool agreed_to_key(const char *body, size_t length) {
+    char answer[4];
+    return fb_form_field(body, length, "make_key", answer, sizeof(answer)) &&
+           strcmp(answer, "yes") == 0;
+}
+
 static esp_err_t submitted(httpd_req_t *request) {
     static char body[BODY_MAX];
     size_t length = request->content_len;
@@ -80,6 +100,8 @@ static esp_err_t submitted(httpd_req_t *request) {
         !fb_form_field(body, length, "password", event.page.password, sizeof(event.page.password)) ||
         !fb_form_field(body, length, "code", event.page.code, sizeof(event.page.code)))
         return refuse(request, "400 Bad Request", "Something in the form is too long. Go back and check it.");
+    if (s_needs_key && !agreed_to_key(body, length))
+        return refuse(request, "400 Bad Request", "Nothing is saved without the board's own key. Go back and tick its box.");
     if (!fb_net_post(&event))
         return refuse(request, "503 Service Unavailable", "The device is busy. Go back and try again.");
     httpd_resp_set_type(request, "text/html");
@@ -123,7 +145,8 @@ static bool start_server(void) {
            httpd_register_uri_handler(s_server, &submit) == ESP_OK;
 }
 
-bool fb_portal_start(void) {
+bool fb_portal_start(bool needs_key) {
+    s_needs_key = needs_key;
     new_credentials();
     if (!start_access_point() || !start_server()) return false;
     ESP_LOGI(TAG, "setup page open on %s", s_ssid);

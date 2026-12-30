@@ -18,7 +18,8 @@
 - [x] The messages, agreed with FlowSynt (`docs/API.md`, `schemas/`), and a stand-in for it
 - [x] Pairing, the connection, the state on the face, notices and the button, tested on a computer with `flowbot_device`
 - [x] The same in the firmware: compiled only
-- [ ] `flowbot_device`, then the board, with the real FlowSynt
+- [x] `flowbot_device` with the real FlowSynt
+- [ ] The board with the real FlowSynt
 - [ ] FlowSynt sends notices and has a task for the button
 
 ## 4. Voice — later
@@ -28,7 +29,8 @@
 
 ## 5. Security & reliability
 - [x] One key per device, sent only over TLS, forgotten when the owner removes the device
-- [ ] Flash encryption, before anyone else gets a device: the key and the Wi-Fi password are readable in flash until then
+- [x] What the board saves is encrypted with a key inside its chip, tested on an emulated chip
+- [ ] Decide about Secure Boot and flash encryption, before anyone else gets a device. They also stop programs of someone else, and neither can be undone
 - [x] Trying again with growing, partly random waits
 - [ ] Updates over the air (the flash has room for two versions)
 

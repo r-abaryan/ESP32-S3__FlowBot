@@ -12,10 +12,10 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/task.h"
-#include "nvs.h"
 
 #include "flowbot/app.h"
 #include "portal.h"
+#include "storage.h"
 #include "transport.h"
 
 static const char *TAG = "net";
@@ -41,42 +41,13 @@ static QueueHandle_t s_app_events;
 static fb_client_t s_client;
 static fb_wifi_t s_wifi;
 static uint64_t s_wifi_since_ms; /* when joining, or the page, began */
+static fb_storage_t s_storage;
+static bool s_wifi_saved = true, s_key_saved = true;
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
 bool fb_net_post(const fb_net_event_t *event) {
     return xQueueSend(s_events, event, pdMS_TO_TICKS(STEP_MS)) == pdTRUE;
-}
-
-/* -- What survives a restart. The key and the password are not encrypted on
- * a board without flash encryption (docs/HARDWARE-BRINGUP.md). -- */
-
-static bool load(const char *space, const char *name, char *value, size_t cap) {
-    nvs_handle_t nvs;
-    if (nvs_open(space, NVS_READONLY, &nvs) != ESP_OK) return false;
-    bool found = nvs_get_str(nvs, name, value, &cap) == ESP_OK;
-    nvs_close(nvs);
-    return found;
-}
-
-/* Both values, or neither. NULL: forget them. */
-static bool save(const char *space, const char *name, const char *value,
-                 const char *name2, const char *value2) {
-    nvs_handle_t nvs;
-    if (nvs_open(space, NVS_READWRITE, &nvs) != ESP_OK) return false;
-    bool saved = nvs_erase_all(nvs) == ESP_OK;
-    if (saved && value)
-        saved = nvs_set_str(nvs, name, value) == ESP_OK &&
-                nvs_set_str(nvs, name2, value2) == ESP_OK;
-    saved = saved && nvs_commit(nvs) == ESP_OK;
-    nvs_close(nvs);
-    if (!saved) ESP_LOGE(TAG, "could not save %s", space);
-    return saved;
-}
-
-static bool save_key(void *ctx, const char *device_id, const char *key) {
-    (void)ctx;
-    return save("flowsynt", "device_id", device_id, "key", key);
 }
 
 /* -- Telling the display -- */
@@ -97,6 +68,36 @@ static void tell_wifi(void) {
     strlcpy(event.setup_ssid, fb_portal_ssid(), sizeof(event.setup_ssid));
     strlcpy(event.setup_password, fb_portal_password(), sizeof(event.setup_password));
     xQueueSend(s_app_events, &event, portMAX_DELAY);
+}
+
+static void tell_saving(fb_saving_t saving) {
+    fb_app_event_t event = {.kind = FB_APP_EV_SAVING, .saving = saving};
+    xQueueSend(s_app_events, &event, portMAX_DELAY);
+}
+
+/* -- What survives a restart -- */
+
+static void tell_saved(void) {
+    tell_saving(s_wifi_saved && s_key_saved ? FB_SAVING_WORKS : FB_SAVING_FAILED);
+}
+
+static void save_wifi(void) {
+    s_wifi_saved = fb_storage_save("wifi", "ssid", s_wifi.ssid, "pass", s_wifi.password);
+    tell_saved();
+}
+
+static bool save_key(void *ctx, const char *device_id, const char *key) {
+    (void)ctx;
+    s_key_saved = fb_storage_save("flowsynt", "device_id", device_id, "key", key);
+    tell_saved();
+    return s_key_saved;
+}
+
+/* The owner has just agreed to the key, on the page. */
+static bool storage_ready(void) {
+    if (s_storage == FB_STORAGE_NEW)
+        s_storage = fb_storage_make_key() ? FB_STORAGE_READY : FB_STORAGE_FAILED;
+    return s_storage == FB_STORAGE_READY;
 }
 
 /* -- Wi-Fi -- */
@@ -120,6 +121,9 @@ static void start_wifi(void) {
     esp_netif_create_default_wifi_sta();
     esp_netif_create_default_wifi_ap();
     wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+    /* It would save the password a second time, and a new board has nowhere
+     * to save it. */
+    config.nvs_enable = false;
     ESP_ERROR_CHECK(esp_wifi_init(&config));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
@@ -151,7 +155,7 @@ static void join(void) {
 static void carry_out(fb_wifi_command_t command) {
     switch (command) {
     case FB_WIFI_OPEN_SETUP:
-        if (fb_portal_start()) return;
+        if (fb_portal_start(s_storage == FB_STORAGE_NEW)) return;
         ESP_LOGE(TAG, "the setup page cannot be opened; restarting");
         esp_restart();
         return;
@@ -162,7 +166,7 @@ static void carry_out(fb_wifi_command_t command) {
         join();
         return;
     case FB_WIFI_SAVE:
-        save("wifi", "ssid", s_wifi.ssid, "pass", s_wifi.password);
+        save_wifi();
         return;
     }
 }
@@ -180,6 +184,19 @@ static void follow_wifi(void) {
 
 /* -- Events -- */
 
+/* Ends the task. The screen says why, until the board is restarted. */
+static void stop_unsafe(void) {
+    tell_saving(FB_SAVING_UNSAFE);
+    fb_portal_stop();
+    vTaskDelete(NULL);
+}
+
+static void page_sent(const fb_net_event_t *event) {
+    if (!fb_wifi_submitted(&s_wifi, event->page.ssid, event->page.password)) return;
+    if (!storage_ready()) stop_unsafe();
+    if (event->page.code[0]) fb_client_use_code(&s_client, event->page.code);
+}
+
 static void handle(fb_net_event_t *event) {
     bool ended = event->connection != fb_transport_connection();
     switch (event->kind) {
@@ -191,9 +208,7 @@ static void handle(fb_net_event_t *event) {
         fb_wifi_down(&s_wifi);
         break;
     case FB_NET_PAGE_SENT:
-        if (fb_wifi_submitted(&s_wifi, event->page.ssid, event->page.password) &&
-            event->page.code[0])
-            fb_client_use_code(&s_client, event->page.code);
+        page_sent(event);
         break;
     case FB_NET_WS_OPENED:
         if (!ended) fb_client_opened(&s_client);
@@ -253,6 +268,11 @@ void fb_net_start(QueueHandle_t app_events) {
     s_app_events = app_events;
     s_events = xQueueCreate(EVENTS_MAX, sizeof(fb_net_event_t));
     ESP_ERROR_CHECK(s_events ? ESP_OK : ESP_ERR_NO_MEM);
+    s_storage = fb_storage_open();
+    if (s_storage == FB_STORAGE_FAILED) {
+        tell_saving(FB_SAVING_UNSAFE);
+        return;
+    }
 
     static const fb_client_platform_t platform = {
         .post = fb_transport_post,
@@ -266,13 +286,13 @@ void fb_net_start(QueueHandle_t app_events) {
     fb_client_init(&s_client, FB_BACKEND_URL, BOARD_NAME, FB_FIRMWARE_VERSION,
                    &platform, tell_client, NULL);
     char device_id[FB_CLIENT_ID_MAX], key[FB_CLIENT_KEY_MAX];
-    if (load("flowsynt", "device_id", device_id, sizeof(device_id)) &&
-        load("flowsynt", "key", key, sizeof(key)))
+    if (fb_storage_load("flowsynt", "device_id", device_id, sizeof(device_id)) &&
+        fb_storage_load("flowsynt", "key", key, sizeof(key)))
         fb_client_restore(&s_client, device_id, key);
 
     char ssid[FB_WIFI_SSID_MAX], password[FB_WIFI_PASSWORD_MAX];
-    bool known = load("wifi", "ssid", ssid, sizeof(ssid)) &&
-                 load("wifi", "pass", password, sizeof(password));
+    bool known = fb_storage_load("wifi", "ssid", ssid, sizeof(ssid)) &&
+                 fb_storage_load("wifi", "pass", password, sizeof(password));
     fb_wifi_init(&s_wifi, known ? ssid : NULL, known ? password : NULL);
 
     start_wifi();

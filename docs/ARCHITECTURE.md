@@ -54,7 +54,11 @@ The network is not part of `hal.h`: `fb_client_platform_t` in `device_client.h` 
 
 - Pairing gives the device one key. It can only show the FlowBot's state and press its button, and it works until the owner removes the device (`docs/API.md`).
 - The key goes in a header, over TLS with ESP-IDF's list of certificate authorities. An address that is not encrypted is refused.
-- The key and the Wi-Fi password are not encrypted in flash. That needs flash encryption, whose keys are burnt into each board for good.
+- The key and the Wi-Fi password are encrypted in flash (`firmware/main/storage.c`): ESP-IDF's NVS encryption, with a key that the chip holds and never shows (HMAC scheme). It does not need flash encryption.
+  - The board makes that key once, in slot 5 of the chip's six, and only when the owner ticks the box on the setup page. ESP-IDF's `nvs_flash_init()` would make it by itself at the first start, so nothing may call that.
+  - Installing firmware or erasing the flash does not touch the key. Another slot would make what is saved unreadable, so the slot never changes.
+  - Without the key nothing is saved. When the slot is taken or the storage cannot be opened, the device says so and stops: it saves nothing unencrypted, erases nothing and tries no other slot.
+  - It protects against a copy of the flash, not against another program on the same chip. That needs Secure Boot and flash encryption, which cannot be undone either.
 - After a lost connection the device waits half a second, then twice as long each time, up to half a minute. Part of the wait is random.
 - The device never approves: anyone can touch it.
 - Room for two versions of the app with rollback (`firmware/partitions.csv`); nothing downloads one yet.

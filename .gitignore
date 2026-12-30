@@ -10,8 +10,8 @@ __pycache__/
 
 # ESP-IDF
 firmware/build/
-firmware/sdkconfig
-firmware/sdkconfig.old
+sdkconfig
+sdkconfig.old
 firmware/managed_components/
 # firmware/dependencies.lock is committed (pinned component versions)
 

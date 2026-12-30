@@ -22,7 +22,15 @@ typedef enum {
     FB_APP_EV_CLIENT = 1, /* client: from fb_client_event_cb */
     FB_APP_EV_WIFI,       /* wifi, wifi_refused; for its page setup_... */
     FB_APP_EV_PRESS_FAILED, /* the button's press could not be sent */
+    FB_APP_EV_SAVING,     /* saving */
 } fb_app_event_kind_t;
+
+/* Whether the device can keep the Wi-Fi and its key over a restart. */
+typedef enum {
+    FB_SAVING_WORKS = 0,
+    FB_SAVING_FAILED, /* one of them was not saved: it works until then */
+    FB_SAVING_UNSAFE, /* they cannot be encrypted: the device does not go on */
+} fb_saving_t;
 
 typedef struct {
     fb_app_event_kind_t kind;
@@ -31,6 +39,7 @@ typedef struct {
     bool wifi_refused;
     char setup_ssid[FB_WIFI_SSID_MAX];
     char setup_password[16];
+    fb_saving_t saving;
 } fb_app_event_t;
 
 /* What the owner did with the screen. */
@@ -49,6 +58,7 @@ typedef struct {
     bool wifi_refused;
     char setup_ssid[FB_WIFI_SSID_MAX];
     char setup_password[16];
+    fb_saving_t saving;
     fb_link_t link;
     fb_unpaired_t unpaired;
     char bot_name[FB_CLIENT_NAME_MAX];

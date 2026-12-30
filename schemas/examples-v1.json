@@ -30,6 +30,8 @@
       {"v": 1, "type": "agent.state", "state": "idle", "text": "Ready"},
       {"v": 1, "type": "agent.state", "state": "idle", "text": "Ready", "a_later_field": true},
       {"v": 1, "type": "notification", "id": "run-1", "kind": "finished", "text": "Finished"},
+      {"v": 1, "type": "notification", "id": "run-2", "kind": "partial", "text": "Partly finished"},
+      {"v": 1, "type": "notification", "id": "run-3", "kind": "failed", "text": "Stopped. Look in FlowSynt"},
       {"v": 1, "type": "button.result", "id": "press-1", "result": "started"},
       {"v": 1, "type": "button.result", "id": "press-2", "result": "no_task"},
       {"v": 1, "type": "error", "code": "bad_message"}
@@ -39,6 +41,7 @@
       {"v": 1, "type": "agent.state", "state": "happy", "text": "Ready"},
       {"v": 1, "type": "agent.state", "state": "idle"},
       {"v": 1, "type": "button.result", "id": "press-1", "result": "maybe"},
+      {"v": 1, "type": "notification", "id": "run-1", "kind": "stopped", "text": "Stopped"},
       {"v": 1, "type": "approval.request", "id": "card-1"}
     ]
   },

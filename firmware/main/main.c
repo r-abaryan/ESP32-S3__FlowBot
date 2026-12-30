@@ -17,7 +17,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "nvs_flash.h"
 
 #include "board_drivers.h"
 #include "flowbot/app.h"
@@ -126,17 +125,7 @@ static void display_task(void *arg) {
     }
 }
 
-static void start_storage(void) {
-    esp_err_t error = nvs_flash_init();
-    if (error == ESP_ERR_NVS_NO_FREE_PAGES || error == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        error = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(error);
-}
-
 void app_main(void) {
-    start_storage();
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_app_events = xQueueCreate(APP_EVENTS_MAX, sizeof(fb_app_event_t));
     ESP_ERROR_CHECK(s_app_events ? ESP_OK : ESP_ERR_NO_MEM);

@@ -170,7 +170,8 @@ def test_examples(binary):
         server.flowsynt.show("thinking", "After them all")
         check(device.shows("[thinking] After them all | Weather bot"), "it goes on after all of them")
         check(server.flowsynt.connection is connection, "on the same connection")
-        check(any("Finished" in line for line in device.seen), "and shows what it knows")
+        for text in (message["text"] for message in examples["valid"] if message["type"] == "notification"):
+            check(any(f"] {text} |" in line for line in device.seen), f"and shows {text}")
         device.quit()
 
 

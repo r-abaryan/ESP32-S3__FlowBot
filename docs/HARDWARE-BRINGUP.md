@@ -82,9 +82,9 @@ Done with `docs/FIRST-BOOT-HARDWARE-VALIDATION.md` §5 to §7, then:
 - [ ] The connection stays up for an hour without use
 - [ ] An address with a self-signed certificate is refused (build with
       another `FB_BACKEND_URL`): ____
-- [ ] Decide about flash encryption before anyone else gets a device: the
-      key and the Wi-Fi password are readable in flash until then. It
-      burns keys into the board and cannot be undone. ____
+- [ ] Decide about Secure Boot and flash encryption before anyone else gets
+      a device: until then a program of someone else can read what the board
+      saved. Both burn keys into the board and cannot be undone. ____
 - [ ] Certificate dates are not checked (ESP-IDF's default, because the
       board has no clock at start). Decide whether to set the clock first ____
 - [ ] `sdkconfig.defaults` still contains no secrets

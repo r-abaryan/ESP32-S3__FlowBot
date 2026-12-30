@@ -46,7 +46,7 @@ esptool.py --chip esp32s3 write_flash @flash_args
 1. The device opens a Wi-Fi of its own. Its screen shows the name and the password.
 2. In FlowSynt, open your FlowBot's **Connections** and press **Add device**. You get a code that works once and for 15 minutes. Write it down.
 3. Join the device's Wi-Fi with your phone and open `192.168.4.1`. Your phone may warn that there is no internet: stay connected.
-4. Enter your own Wi-Fi and the code, then press **Connect**.
+4. Enter your own Wi-Fi and the code. The first time, also tick the box that lets the board [make its own key](#keep-it-safe). Then press **Connect**.
 
 The screen shows how it goes. When it is done, you see your FlowBot's name.
 
@@ -66,13 +66,16 @@ The screen shows how it goes. When it is done, you see your FlowBot's name.
 | That code did not work. | Get a new code in FlowSynt and enter that one |
 | Too many codes. | Wait 15 minutes, then get a new code |
 | This device was removed. | Add it again in FlowSynt |
+| Not saved. Set it up again after a restart. | It works until it loses power. If it says so again after you set it up again, erase the flash and install the firmware once more |
+| This board cannot save safely | Restart it. If that does not help, erase the flash and install the firmware once more. If it still says so, something else already uses the chip's key slot, and this board cannot be used with this firmware |
 | Connecting to Wi-Fi, and it stays there | Try a USB charger instead of a computer's port |
 
 If the screen stays dark, start with [the first start guide](docs/FIRST-BOOT-HARDWARE-VALIDATION.md).
 
 ## Keep it safe
 
-- **The device's key and your Wi-Fi password are not encrypted on the board.** Someone who holds it can read them. Before you give it away, remove it in FlowSynt and erase its flash (`esptool.py --chip esp32s3 erase_flash`).
+- **The board encrypts what it saves**: your Wi-Fi password and its key from FlowSynt. For that it makes a key of its own at the first setup, when you tick the box. That key never leaves the chip, so there is nothing to write down or to lose. It takes one of the chip's six key slots for good. You can still install new firmware and set the board up again as often as you like.
+- **It is not a safe.** A copy of the flash shows nothing, but someone who holds the board can install a program of their own that reads it. Before you give the board away, remove it in FlowSynt and erase its flash (`esptool.py --chip esp32s3 erase_flash`). If it is lost or stolen, remove it in FlowSynt and change your Wi-Fi password.
 - **The key can do little:** it shows the FlowBot's state and presses the device's button. Once you remove the device in FlowSynt, the key is worthless.
 - **The device only talks to FlowSynt over an encrypted connection** and checks who answers. Never turn that check off to get past an error.
 - **Never commit Wi-Fi passwords, pairing codes or keys**, or put them in an issue.

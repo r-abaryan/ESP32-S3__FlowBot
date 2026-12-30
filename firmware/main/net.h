@@ -39,7 +39,8 @@ typedef struct {
     } page;
 } fb_net_event_t;
 
-/* Starts the task. It sends fb_app_event_t to `app_events`. */
+/* Starts the task. It sends fb_app_event_t to `app_events`. On a board that
+ * cannot save safely it only says so. */
 void fb_net_start(QueueHandle_t app_events);
 /* False when the event could not be taken. Never waits long. */
 bool fb_net_post(const fb_net_event_t *event);

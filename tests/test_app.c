@@ -8,7 +8,7 @@ static fb_app_t app;
 
 static void wifi(fb_wifi_state_t state) {
     fb_app_event_t event = {.kind = FB_APP_EV_WIFI, .wifi = state,
-                            .setup_ssid = "FlowBot-1A2B", .setup_password = "ABCD2345"};
+                            .setup_ssid = "FlowBot-1A2B", .setup_password = "ABCD2345EFGH"};
     fb_app_handle(&app, &event);
 }
 static void link_is(fb_link_t link, fb_unpaired_t why) {
@@ -30,6 +30,10 @@ static void pressed(fb_press_t result) {
     fb_app_event_t event = {.kind = FB_APP_EV_CLIENT, .client = {.kind = FB_CLIENT_EV_PRESS, .press = result}};
     fb_app_handle(&app, &event);
 }
+static void saving(fb_saving_t how) {
+    fb_app_event_t event = {.kind = FB_APP_EV_SAVING, .saving = how};
+    fb_app_handle(&app, &event);
+}
 static bool shows(fb_state_t face, const char *caption, const char *detail) {
     bool same = fb_face_state(&app.face) == face && strcmp(fb_app_caption(&app), caption) == 0 &&
                 strcmp(fb_app_detail(&app), detail) == 0;
@@ -45,7 +49,7 @@ static void online(void) {
 }
 
 static void test_setup(void) {
-    static const char how[] = "Join Wi-Fi FlowBot-1A2B\nPassword ABCD2345\nThen open 192.168.4.1";
+    static const char how[] = "Join Wi-Fi FlowBot-1A2B\nPassword ABCD2345EFGH\nThen open 192.168.4.1";
     fb_app_init(&app, NULL);
     CHECK(shows(FB_STATE_IDLE, "Connecting to Wi-Fi", "Hold the screen to change the Wi-Fi."), "at the start");
     wifi(FB_WIFI_SETUP);
@@ -57,7 +61,7 @@ static void test_setup(void) {
     link_is(FB_LINK_UNPAIRED, FB_UNPAIRED_REMOVED);
     CHECK(shows(FB_STATE_IDLE, how, "This device was removed. Add it again in FlowSynt."), "removed");
     fb_app_event_t refused = {.kind = FB_APP_EV_WIFI, .wifi = FB_WIFI_SETUP, .wifi_refused = true,
-                              .setup_ssid = "FlowBot-1A2B", .setup_password = "ABCD2345"};
+                              .setup_ssid = "FlowBot-1A2B", .setup_password = "ABCD2345EFGH"};
     fb_app_handle(&app, &refused);
     CHECK(shows(FB_STATE_IDLE, how, "That Wi-Fi name or password did not work."), "a wrong password");
     link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
@@ -139,10 +143,37 @@ static void test_button(void) {
     CHECK(shows(FB_STATE_IDLE, "Not sent. Press again.", "Weather bot"), "not sent");
 }
 
+static void test_saving(void) {
+    static const char stopped[] = "This board cannot save safely";
+    static const char guide[] = "It has stopped. The guide says what to do.";
+    online();
+    state(FB_STATE_IDLE, "Ready");
+    saving(FB_SAVING_FAILED);
+    CHECK(shows(FB_STATE_IDLE, "Ready", "Not saved. Set it up again after a restart."), "not saved");
+    link_is(FB_LINK_CONNECTING, FB_UNPAIRED_NEW);
+    link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
+    state(FB_STATE_THINKING, "Working");
+    CHECK(shows(FB_STATE_THINKING, "Working", "Not saved. Set it up again after a restart."), "it keeps saying so");
+    saving(FB_SAVING_WORKS);
+    CHECK(shows(FB_STATE_THINKING, "Working", "Weather bot"), "until it is saved");
+
+    saving(FB_SAVING_UNSAFE);
+    CHECK(shows(FB_STATE_ERROR, stopped, guide), "it cannot save safely");
+    wifi(FB_WIFI_SETUP);
+    CHECK(shows(FB_STATE_ERROR, stopped, guide), "that hides the setup page's password");
+    state(FB_STATE_IDLE, "Ready");
+    CHECK(shows(FB_STATE_ERROR, stopped, guide), "and whatever else happens");
+    wifi(FB_WIFI_CONNECTED);
+    fb_app_touch(&app, true, true, 0);
+    CHECK(fb_app_touch(&app, true, true, 6000) == FB_GESTURE_NONE, "holding opens no page");
+    CHECK(fb_app_touch(&app, false, false, 6001) == FB_GESTURE_NONE, "and there is no press");
+}
+
 int main(void) {
     test_setup();
     test_face();
     test_notices();
     test_button();
+    test_saving();
     return finish("app");
 }

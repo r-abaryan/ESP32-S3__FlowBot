@@ -6,6 +6,7 @@ idf_component_register(
         "board_drivers.c"
         "net.c"
         "portal.c"
+        "storage.c"
         "transport.c"
         "../../src/face.c"
         "../../src/protocol.c"
@@ -25,6 +26,8 @@ idf_component_register(
         esp_timer
         lvgl
         nvs_flash
+        nvs_sec_provider
+        efuse
         esp_wifi
         esp_netif
         esp_event

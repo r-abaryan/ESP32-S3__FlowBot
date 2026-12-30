@@ -27,6 +27,12 @@ static const char *unpaired_text(fb_unpaired_t reason) {
     }
 }
 
+static fb_state_t show_unsafe(fb_app_t *app) {
+    copy_text(app->caption, sizeof(app->caption), "This board cannot save safely");
+    app->detail = "It has stopped. The guide says what to do.";
+    return FB_STATE_ERROR;
+}
+
 static fb_state_t show_setup(fb_app_t *app) {
     snprintf(app->caption, sizeof(app->caption),
              "Join Wi-Fi %s\nPassword %s\nThen open 192.168.4.1",
@@ -47,7 +53,9 @@ static fb_state_t show_waiting(fb_app_t *app, const char *text) {
 }
 
 static fb_state_t show_flowbot(fb_app_t *app) {
-    app->detail = app->bot_name;
+    app->detail = app->saving == FB_SAVING_FAILED
+                      ? "Not saved. Set it up again after a restart."
+                      : app->bot_name;
     if (app->noticed) {
         copy_text(app->caption, sizeof(app->caption), app->notice);
         return app->notice_face;
@@ -58,6 +66,7 @@ static fb_state_t show_flowbot(fb_app_t *app) {
 
 /* The face for how things are, with its text. */
 static fb_state_t show(fb_app_t *app) {
+    if (app->saving == FB_SAVING_UNSAFE) return show_unsafe(app);
     if (app->wifi == FB_WIFI_SETUP) return show_setup(app);
     if (app->wifi == FB_WIFI_CONNECTING)
         return show_waiting(app, "Connecting to Wi-Fi");
@@ -141,6 +150,9 @@ void fb_app_handle(fb_app_t *app, const fb_app_event_t *event) {
     case FB_APP_EV_PRESS_FAILED:
         notice(app, FB_STATE_IDLE, "Not sent. Press again.");
         break;
+    case FB_APP_EV_SAVING:
+        app->saving = event->saving;
+        break;
     }
     refresh(app);
 }
@@ -149,6 +161,7 @@ void fb_app_handle(fb_app_t *app, const fb_app_event_t *event) {
 
 fb_gesture_t fb_app_touch(fb_app_t *app, bool pressed, bool on_button,
                         uint64_t now_ms) {
+    if (app->saving == FB_SAVING_UNSAFE) return FB_GESTURE_NONE;
     if (pressed && !app->touched) {
         app->touched = true;
         app->held = false;
