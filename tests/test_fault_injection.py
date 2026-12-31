@@ -4,7 +4,7 @@ import json
 import socket
 import sys
 
-from device_peer import Server, Socket, check, finish
+from device_peer import Server, Socket, check, finish, received
 
 BUTTON = json.dumps({"v": 1, "type": "hello", "board": "test", "firmware": "0.0.0", "battery": None}).encode()
 
@@ -44,7 +44,7 @@ def frames(server, key):
     device.frame(b"beat", opcode=0x9)
     device.frame(BUTTON[10:], opcode=0)
     check(device.receive() == (0xA, b"beat"), "a ping between fragments is answered")
-    check(server.flowsynt.received and server.flowsynt.received[-1]["type"] == "hello",
+    check(len(received(server, "hello", 1)) == 1,
           "the fragmented hello reached the server whole")
     for name, payload, opcode in (("no JSON", b"{oops", 0x1), ("bytes that are no text", b"\xff", 0x1), ("a binary message", BUTTON, 0x2)):
         device.frame(payload, opcode=opcode)

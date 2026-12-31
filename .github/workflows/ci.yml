@@ -20,7 +20,13 @@ jobs:
       - name: Build
         run: cmake --build build -j
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          set -o pipefail
+          # What failed goes on the run's page, next to the job.
+          ctest --test-dir build --output-on-failure | tee tests.log || {
+            grep -E 'FAIL|\*\*\*|runtime error|ERROR: ' tests.log | head -8 | sed 's/^ */::error::/'
+            exit 1
+          }
       - name: Render headless stills (default 320x240 landscape + portrait option)
         run: |
           ./build/flowbot_sim --headless --out build/shots
@@ -49,7 +55,13 @@ jobs:
           cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
           cmake --build build-san -j
       - name: Test
-        run: SDL_VIDEODRIVER=dummy ctest --test-dir build-san --output-on-failure
+        run: |
+          set -o pipefail
+          # What failed goes on the run's page, next to the job.
+          SDL_VIDEODRIVER=dummy ctest --test-dir build-san --output-on-failure | tee tests.log || {
+            grep -E 'FAIL|\*\*\*|runtime error|ERROR: ' tests.log | head -8 | sed 's/^ */::error::/'
+            exit 1
+          }
 
   firmware:
     # Real ESP32-S3 compilation (pinned ESP-IDF). Compiling != running on

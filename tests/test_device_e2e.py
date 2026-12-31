@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from device_peer import ROOT, Server, check, finish
+from device_peer import ROOT, Server, check, finish, received
 
 SETUP = "[idle] Needs a code | "
 
@@ -60,16 +60,6 @@ class Device:
 
 def online(text, face="idle"):
     return f"[{face}] {text} | Mock FlowBot"
-
-
-def received(server, type_, count):
-    """The messages of a type, once `count` have arrived: a device can show its state before the server has read them."""
-    until = time.monotonic() + 10
-    while True:
-        messages = [message for message in server.flowsynt.received if message["type"] == type_]
-        if len(messages) >= count or time.monotonic() > until:
-            return messages
-        time.sleep(0.01)
 
 
 def test_a_day(binary, folder):

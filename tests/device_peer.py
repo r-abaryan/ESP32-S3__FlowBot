@@ -7,6 +7,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -63,6 +64,16 @@ class Server:
     def pair_new(self):
         """A device paired with a fresh code."""
         return self.pair(code=self.flowsynt.new_code())[1]
+
+
+def received(server, type_, count):
+    """The messages of a type, once `count` have arrived: a device can show its state before the server has read them."""
+    until = time.monotonic() + 10
+    while True:
+        messages = [message for message in server.flowsynt.received if message["type"] == type_]
+        if len(messages) >= count or time.monotonic() > until:
+            return messages
+        time.sleep(0.01)
 
 
 class Socket:
