@@ -111,8 +111,7 @@ class Board:
                 time.sleep(cut_after)
             return answers
         except queue.Empty:
-            print("\n".join(log[-30:]))
-            raise
+            raise AssertionError(f"no answer; the chip's last words: {log[-8:]}") from None
         finally:
             chip.kill()
             chip.wait()

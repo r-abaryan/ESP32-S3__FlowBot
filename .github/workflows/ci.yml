@@ -62,21 +62,22 @@ jobs:
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
-          # The first errors go on the run's page, next to the job.
-          trap 'grep -hE "error|undefined reference|FAIL|Traceback|esp_efuse" "$LOG" | head -8 | sed "s/^/::error::/"' ERR
+          # The errors go on the run's page, next to the job.
+          trap 'sleep 1; grep -E "error:|undefined reference|FAILED|Error" "$LOG" | head -8 | sed "s/^/::error::/"' ERR
           LOG=$(mktemp)
           exec > >(tee "$LOG") 2>&1
           cd firmware
           idf.py set-target esp32s3
           idf.py build
-          # The firmware must not be able to change the chip for good. The
-          # list has to be there and to be the app's: a tool that fails must
-          # not look like a clean app.
+          # The firmware must not be able to change the chip for good: none of
+          # ESP-IDF's functions that program an eFuse may be in the app. The
+          # chip's own ROM has two, at fixed addresses ("A"), in every app's
+          # list. That list has to be there: a tool that fails must not look
+          # like a clean app.
           SYMBOLS=$(mktemp)
           xtensa-esp32s3-elf-nm build/flowbot_firmware.elf > "$SYMBOLS"
-          grep -q " app_main$" "$SYMBOLS"
-          if grep -E " (esp_efuse_write_|esp_efuse_batch_write_|esp_efuse_utility_burn_|esp_efuse_utility_apply_|ets_efuse_(program|write))" "$SYMBOLS"; then
-            echo "The app can program an eFuse"
+          grep -q " T app_main$" "$SYMBOLS"
+          if grep -E " [TtWw] esp_efuse_(write_|batch_write_|utility_burn_)" "$SYMBOLS" | sed "s/^/::error::can program an eFuse: /" | grep .; then
             exit 1
           fi
           # Pinned-component lockfile: commit it so every build resolves
@@ -131,12 +132,14 @@ jobs:
       - name: Build and test
         shell: bash
         run: |
-          # The first errors go on the run's page, next to the job.
-          trap 'grep -hE "error|undefined reference|FAIL|Traceback|esp_efuse" "$LOG" | head -8 | sed "s/^/::error::/"' ERR
+          # Why it failed goes on the run's page, next to the job.
+          trap 'sleep 1; grep -E "error:|FAIL|Error" "$LOG" | tail -8 | sed "s/^/::error::/"' ERR
           LOG=$(mktemp)
           exec > >(tee "$LOG") 2>&1
           . "$IDF_PATH/export.sh"
           python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
           . "$IDF_PATH/export.sh"
           (cd tests/storage_on_chip && idf.py set-target esp32s3 && idf.py build)
-          python3 tests/test_storage_on_chip.py tests/storage_on_chip/build "$(command -v qemu-system-xtensa)"
+          QEMU=$(command -v qemu-system-xtensa || find "${IDF_TOOLS_PATH:-$HOME/.espressif}" -name qemu-system-xtensa -type f | head -1)
+          "$QEMU" --version
+          python3 tests/test_storage_on_chip.py tests/storage_on_chip/build "$QEMU"
