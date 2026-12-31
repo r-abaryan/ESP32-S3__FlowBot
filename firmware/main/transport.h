@@ -18,5 +18,9 @@ void fb_transport_close(void *ctx);
 bool fb_transport_send(void *ctx, const char *text);
 /* The number of the connection opened last, as in fb_net_event_t. */
 uint32_t fb_transport_connection(void);
+/* A WebSocket event could not be given to the network task. The network
+ * task ends that connection itself when it finds this set, so a lost
+ * disconnect is never left to stale state. */
+bool fb_transport_lost(void);
 
 #endif

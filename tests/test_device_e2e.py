@@ -73,14 +73,14 @@ def received(server, type_, count):
 
 
 def test_a_day(binary, folder):
-    print("Pairing, the face, the button, a lost connection, a restart and the removal")
+    print("Pairing, the face, a lost connection, a restart and the removal")
     key_file = os.path.join(folder, "device.key")
     with Server() as server:
         url, flowsynt = f"http://127.0.0.1:{server.port}", server.flowsynt
         device = Device(binary, url, key_file)
         check(device.shows(SETUP + "Press Add device in FlowSynt to get a code."), "a new device asks for a code")
         device.say("code BCDF-GHJK")
-        check(device.shows(SETUP + "That code did not work. Make a new one in FlowSynt."), "a wrong code")
+        check(device.shows(SETUP.replace("[idle]","[error]") + "That code did not work. Make a new one in FlowSynt."), "a wrong code")
         device.say(f"code {flowsynt.new_code().lower()}")
         check(device.shows(online("Ready")), "paired and online")
         check(received(server, "hello", 1) == [{"v": 1, "type": "hello", "board": "simulator", "firmware": "0.2.0", "battery": None}],
@@ -90,25 +90,8 @@ def test_a_day(binary, folder):
         flowsynt.show("approval", "Waiting for you")
         check(device.shows(online("Waiting for you", "approval")), "the FlowBot waits")
         flowsynt.show("idle", "Ready")
-        for _ in range(2):
-            device.say("button")
-            check(device.shows(online("Finished", "success")), "the button's task finished")
-        presses = [message["id"] for message in received(server, "button", 2)]
-        check(len(set(presses)) == 2, "each press has an ID of its own")
-        for result, line in (("no_task", online("This button has no task yet")),
-                             ("wait", online("Just started. Try again soon")),
-                             ("limit", online("Today's limit is reached")),
-                             ("failed", online("Could not start. Press again.", "error")),
-                             ("stopped", online("This FlowBot is stopped"))):
-            flowsynt.answer_presses_with(result)
-            device.say("button")
-            check(device.shows(line), f"a press answered {result}")
-        flowsynt.answer_presses_with(None)
-
         flowsynt.show("thinking", "Working")
         check(device.shows(online("Working", "thinking")), "working")
-        device.say("button")
-        check(device.shows(online("Already working", "thinking")), "a press while it works")
         flowsynt.connection.cut()
         check(device.shows("[idle] Connecting to FlowSynt | Hold the screen to change the Wi-Fi."),
               "without a connection it shows nothing old")
@@ -118,7 +101,7 @@ def test_a_day(binary, folder):
         device = Device(binary, url, key_file)
         check(device.shows(online("Working", "thinking")), "after a restart it needs no code")
         flowsynt.remove()
-        check(device.shows(SETUP + "This device was removed. Add it again in FlowSynt."), "removed")
+        check(device.shows(SETUP.replace("[idle]","[error]") + "This device was removed. Add it again in FlowSynt."), "removed")
         check(not os.path.exists(key_file), "its key is gone")
         device.quit()
 
@@ -132,7 +115,7 @@ def test_removed_while_away(binary, folder):
             file.write(f"{paired['device_id']}\n{paired['key']}\n")
         server.flowsynt.remove()
         device = Device(binary, f"http://127.0.0.1:{server.port}", key_file)
-        check(device.shows(SETUP + "This device was removed. Add it again in FlowSynt."), "it learns it when it connects")
+        check(device.shows(SETUP.replace("[idle]","[error]") + "This device was removed. Add it again in FlowSynt."), "it learns it when it connects")
         check(not os.path.exists(key_file), "its key is gone")
         device.quit()
 
@@ -165,9 +148,9 @@ def test_too_many_codes(binary):
         device = Device(binary, f"http://127.0.0.1:{server.port}")
         for _ in range(5):
             device.say("code BCDF-GHJK")
-            check(device.shows(SETUP + "That code did not work. Make a new one in FlowSynt."), "a wrong code")
+            check(device.shows(SETUP.replace("[idle]","[error]") + "That code did not work. Make a new one in FlowSynt."), "a wrong code")
         device.say("code BCDF-GHJK")
-        check(device.shows(SETUP + "Too many codes. Wait 15 minutes, then make a new one."), "it says to wait")
+        check(device.shows(SETUP.replace("[idle]","[error]") + "Too many codes. Wait 15 minutes, then make a new one."), "it says to wait")
         device.quit()
 
 

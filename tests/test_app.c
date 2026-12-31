@@ -26,10 +26,6 @@ static void notice(fb_notice_t kind, const char *text) {
     snprintf(event.client.text, sizeof(event.client.text), "%s", text);
     fb_app_handle(&app, &event);
 }
-static void pressed(fb_press_t result) {
-    fb_app_event_t event = {.kind = FB_APP_EV_CLIENT, .client = {.kind = FB_CLIENT_EV_PRESS, .press = result}};
-    fb_app_handle(&app, &event);
-}
 static void saving(fb_saving_t how) {
     fb_app_event_t event = {.kind = FB_APP_EV_SAVING, .saving = how};
     fb_app_handle(&app, &event);
@@ -55,15 +51,15 @@ static void test_setup(void) {
     wifi(FB_WIFI_SETUP);
     CHECK(shows(FB_STATE_IDLE, how, "Press Add device in FlowSynt to get a code."), "a new device");
     link_is(FB_LINK_UNPAIRED, FB_UNPAIRED_CODE_REFUSED);
-    CHECK(shows(FB_STATE_IDLE, how, "That code did not work. Make a new one in FlowSynt."), "a refused code");
+    CHECK(shows(FB_STATE_ERROR, how, "That code did not work. Make a new one in FlowSynt."), "a refused code wears the error face");
     link_is(FB_LINK_UNPAIRED, FB_UNPAIRED_TOO_MANY_CODES);
-    CHECK(shows(FB_STATE_IDLE, how, "Too many codes. Wait 15 minutes, then make a new one."), "too many codes");
+    CHECK(shows(FB_STATE_ERROR, how, "Too many codes. Wait 15 minutes, then make a new one."), "too many codes wears the error face");
     link_is(FB_LINK_UNPAIRED, FB_UNPAIRED_REMOVED);
-    CHECK(shows(FB_STATE_IDLE, how, "This device was removed. Add it again in FlowSynt."), "removed");
+    CHECK(shows(FB_STATE_ERROR, how, "This device was removed. Add it again in FlowSynt."), "removed wears the error face");
     fb_app_event_t refused = {.kind = FB_APP_EV_WIFI, .wifi = FB_WIFI_SETUP, .wifi_refused = true,
                               .setup_ssid = "FlowBot-1A2B", .setup_password = "ABCD2345EFGH"};
     fb_app_handle(&app, &refused);
-    CHECK(shows(FB_STATE_IDLE, how, "That Wi-Fi name or password did not work."), "a wrong password");
+    CHECK(shows(FB_STATE_ERROR, how, "That Wi-Fi name or password did not work."), "a wrong password wears the error face");
     link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
     wifi(FB_WIFI_SETUP);
     CHECK(shows(FB_STATE_IDLE, how, ""), "a paired device whose owner opened the page");
@@ -91,9 +87,9 @@ static void test_notices(void) {
     state(FB_STATE_IDLE, "Ready");
     notice(FB_NOTICE_FINISHED, "Finished");
     CHECK(shows(FB_STATE_SUCCESS, "Finished", "Weather bot"), "finished");
-    fb_app_touch(&app, true, false, 0);
+    fb_app_touch(&app, true, 0);
     CHECK(shows(FB_STATE_IDLE, "Ready", "Weather bot"), "a touch ends it");
-    fb_app_touch(&app, false, false, 10);
+    fb_app_touch(&app, false, 10);
     notice(FB_NOTICE_FAILED, "Failed");
     CHECK(shows(FB_STATE_ERROR, "Failed", "Weather bot"), "failed");
     state(FB_STATE_THINKING, "Working");
@@ -105,52 +101,44 @@ static void test_notices(void) {
     CHECK(shows(FB_STATE_IDLE, "Connected", "Weather bot"), "an old notice does not come back");
 }
 
-static void test_button(void) {
+static void test_touch(void) {
     online();
     state(FB_STATE_IDLE, "Ready");
-    CHECK(fb_app_touch(&app, true, true, 100) == FB_GESTURE_NONE, "nothing while the finger is down");
-    CHECK(fb_app_touch(&app, false, false, 200) == FB_GESTURE_BUTTON, "a press when it lifts");
-    CHECK(fb_app_touch(&app, false, false, 210) == FB_GESTURE_NONE, "once");
-    fb_app_touch(&app, true, false, 300);
-    CHECK(fb_app_touch(&app, false, false, 400) == FB_GESTURE_NONE, "elsewhere it is no press");
+    CHECK(fb_app_touch(&app, true, 100) == FB_GESTURE_NONE, "nothing while the finger is down");
+    CHECK(fb_app_touch(&app, false, 200) == FB_GESTURE_NONE, "and nothing when it lifts: there is no button");
+    CHECK(fb_app_touch(&app, false, 210) == FB_GESTURE_NONE, "once");
 
-    fb_app_touch(&app, true, true, 1000);
-    CHECK(fb_app_touch(&app, true, true, 5999) == FB_GESTURE_NONE, "not yet held long enough");
-    CHECK(fb_app_touch(&app, true, true, 6000) == FB_GESTURE_OPEN_SETUP, "holding opens the page");
-    CHECK(fb_app_touch(&app, true, true, 60000) == FB_GESTURE_NONE, "once");
-    CHECK(fb_app_touch(&app, false, false, 60001) == FB_GESTURE_NONE, "and is no press");
+    fb_app_touch(&app, true, 1000);
+    CHECK(fb_app_touch(&app, true, 5999) == FB_GESTURE_NONE, "not yet held long enough");
+    CHECK(fb_app_touch(&app, true, 6000) == FB_GESTURE_OPEN_SETUP, "holding opens the page");
+    /* The same hold, kept going: first asking again is not repeated, then
+     * forgetting everything the board saved is asked for, just once. */
+    CHECK(fb_app_touch(&app, true, 10999) == FB_GESTURE_NONE, "still holding asks for nothing more");
+    CHECK(fb_app_touch(&app, true, 11000) == FB_GESTURE_FACTORY_RESET, "holding on forgets what was saved");
+    CHECK(fb_app_touch(&app, true, 60000) == FB_GESTURE_NONE, "once");
+    CHECK(fb_app_touch(&app, false, 60001) == FB_GESTURE_NONE, "and is no press");
+}
 
-    link_is(FB_LINK_CONNECTING, FB_UNPAIRED_NEW);
-    fb_app_touch(&app, true, true, 70000);
-    CHECK(fb_app_touch(&app, false, false, 70100) == FB_GESTURE_NONE, "no press while offline");
-
-    online();
-    state(FB_STATE_THINKING, "Working");
-    pressed(FB_PRESS_BUSY);
-    CHECK(shows(FB_STATE_THINKING, "Already working", "Weather bot"), "busy");
-    state(FB_STATE_APPROVAL, "Waiting for you");
-    pressed(FB_PRESS_BUSY);
-    CHECK(shows(FB_STATE_APPROVAL, "Waiting for you", "Weather bot"), "busy, but it still says that it waits");
-    state(FB_STATE_IDLE, "Paused");
-    pressed(FB_PRESS_BUSY);
-    CHECK(shows(FB_STATE_IDLE, "Paused", "Weather bot"), "or that it is paused");
-    pressed(FB_PRESS_NO_TASK);
-    CHECK(shows(FB_STATE_IDLE, "This button has no task yet", "Weather bot"), "no task");
-    pressed(FB_PRESS_WAIT);
-    CHECK(shows(FB_STATE_IDLE, "Just started. Try again soon", "Weather bot"), "too soon");
-    pressed(FB_PRESS_FAILED);
-    CHECK(shows(FB_STATE_ERROR, "Could not start. Press again.", "Weather bot"), "FlowSynt could not start it");
-    pressed(FB_PRESS_STOPPED);
-    CHECK(shows(FB_STATE_IDLE, "This FlowBot is stopped", "Weather bot"), "stopped");
-    pressed(FB_PRESS_LIMIT);
-    CHECK(shows(FB_STATE_IDLE, "Today's limit is reached", "Weather bot"), "the limit");
+static void test_confirm_key(void) {
     online();
     state(FB_STATE_IDLE, "Ready");
-    pressed(FB_PRESS_STARTED);
-    CHECK(shows(FB_STATE_IDLE, "Ready", "Weather bot"), "started: the state says it");
-    fb_app_event_t failed = {.kind = FB_APP_EV_PRESS_FAILED};
-    fb_app_handle(&app, &failed);
-    CHECK(shows(FB_STATE_IDLE, "Not sent. Press again.", "Weather bot"), "not sent");
+    fb_app_handle(&app, &(fb_app_event_t){.kind = FB_APP_EV_CONFIRM_KEY});
+    CHECK(fb_face_state(&app.face) == FB_STATE_APPROVAL, "being asked for the key's hold is shown");
+    /* A short touch, or letting go early, confirms nothing. */
+    CHECK(fb_app_touch(&app, true, 1000) == FB_GESTURE_NONE, "the finger goes down");
+    CHECK(fb_app_touch(&app, true, 3999) == FB_GESTURE_NONE, "just under three seconds is nothing");
+    CHECK(fb_app_touch(&app, false, 4000) == FB_GESTURE_NONE, "letting go early is nothing");
+    /* A deliberate three-second hold confirms, just once. */
+    CHECK(fb_app_touch(&app, true, 10000) == FB_GESTURE_NONE, "down again");
+    CHECK(fb_app_touch(&app, true, 12999) == FB_GESTURE_NONE, "still holding");
+    CHECK(fb_app_touch(&app, true, 13000) == FB_GESTURE_CONFIRM_KEY, "three seconds confirms");
+    CHECK(fb_app_touch(&app, true, 20000) == FB_GESTURE_NONE, "and not twice");
+    CHECK(fb_app_touch(&app, false, 20001) == FB_GESTURE_NONE, "letting go after is nothing");
+    /* The wait ending without a hold clears the asking. */
+    fb_app_handle(&app, &(fb_app_event_t){.kind = FB_APP_EV_CONFIRM_KEY});
+    CHECK(fb_face_state(&app.face) == FB_STATE_APPROVAL, "asked again");
+    fb_app_handle(&app, &(fb_app_event_t){.kind = FB_APP_EV_CANCEL_CONFIRM});
+    CHECK(fb_face_state(&app.face) != FB_STATE_APPROVAL, "the asking is gone");
 }
 
 static void test_saving(void) {
@@ -174,16 +162,17 @@ static void test_saving(void) {
     state(FB_STATE_IDLE, "Ready");
     CHECK(shows(FB_STATE_ERROR, stopped, guide), "and whatever else happens");
     wifi(FB_WIFI_CONNECTED);
-    fb_app_touch(&app, true, true, 0);
-    CHECK(fb_app_touch(&app, true, true, 6000) == FB_GESTURE_NONE, "holding opens no page");
-    CHECK(fb_app_touch(&app, false, false, 6001) == FB_GESTURE_NONE, "and there is no press");
+    fb_app_touch(&app, true, 0);
+    CHECK(fb_app_touch(&app, true, 6000) == FB_GESTURE_NONE, "holding opens no page");
+    CHECK(fb_app_touch(&app, false, 6001) == FB_GESTURE_NONE, "and there is no press");
 }
 
 int main(void) {
     test_setup();
     test_face();
     test_notices();
-    test_button();
+    test_touch();
+    test_confirm_key();
     test_saving();
     return finish("app");
 }

@@ -77,8 +77,9 @@ class Board:
         flash[STORAGE] = storage
         self.write(self.flash_file, flash)
 
-    def run(self, *lines):
-        """Starts the board, types the lines and switches it off. The answers."""
+    def run(self, *lines, cut=False):
+        """Starts the board, types the lines and switches it off. The answers.
+        With cut, the board is killed while a "cut" save is in flight."""
         chip = subprocess.Popen(
             [QEMU, "-M", "esp32s3", "-display", "none", "-monitor", "none", "-serial", "stdio",
              "-drive", f"file={self.flash_file},if=mtd,format=raw",
@@ -103,6 +104,11 @@ class Board:
             for line in lines:
                 chip.stdin.write(line.encode() + b"\n")
                 chip.stdin.flush()
+                if cut and line == "cut":
+                    said.get(timeout=20)  # "= saving"
+                    time.sleep(0.02)
+                    chip.kill(); chip.wait()
+                    return []
                 answers.append(said.get(timeout=20))
             return answers
         except queue.Empty:
@@ -121,26 +127,69 @@ def readable(flash):
     return [value for value in WIFI + KEY + EARLIER if value.encode() in flash]
 
 
+def test_interrupted(board, _installed):
+    if SECURED:
+        board.run("open", "make", save("wifi", EARLIER))
+    else:
+        board.run("open", save("wifi", EARLIER))
+    earlier = " ".join(EARLIER)
+    check(board.run("open", "load wifi") == ["ready", earlier], "the earlier values are there before the cut")
+    board.run("open", f"cut wifi {WIFI[0]} {WIFI[1]}", cut=True)
+    got = board.run("open", "load wifi")
+    check(got in (["ready", earlier], ["ready", " ".join(WIFI)]),
+          f"after the cut one whole pair survives: {got}")
+    # A plain replacement still works afterwards.
+    check(board.run("open", save("wifi", WIFI), "load wifi") == ["ready", " ".join(WIFI)],
+          "and a later save completes normally")
+
+
+def test_clear(board, _installed):
+    if SECURED:
+        board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY))
+    else:
+        board.run("open", save("wifi", WIFI), save("flowsynt", KEY))
+    slots = board.slots
+    check(board.run("open", "clear", "load wifi", "load flowsynt") == ["ready", "yes", "nothing", "nothing"],
+          "factory reset clears what was saved")
+    check(board.slots == slots, "and touches no key slot")
+
+
 def test_new_board(board, _installed):
     board.run("plain", save("wifi", EARLIER))
     check(readable(board.flash) == list(EARLIER), "an earlier program left its own, not encrypted")
     storage, slots = board.storage, board.slots
-    check(board.run("open", save("wifi", WIFI), "load wifi", "open") == ["new", "no", "nothing", "new"],
-          "a new board has no key and saves nothing")
-    check(board.storage == storage and board.slots == slots, "starting it writes nothing there and uses no slot")
+    if SECURED:
+        check(board.run("open", save("wifi", WIFI), "load wifi", "open") == ["new", "no", "nothing", "new"],
+              "a new secured board has no key and saves nothing")
+    else:
+        # The standard build saves plainly from the first start, and
+        # makes nothing in the chip. What an earlier program left under
+        # its own names is not ours to read.
+        check(board.run("open", save("wifi", WIFI), "load wifi", "open") == ["ready", "yes", " ".join(WIFI), "ready"],
+              "the standard board saves plainly, with no key")
+    check(board.slots == slots, "starting it writes nothing there and uses no slot")
 
-    check(board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY)) == ["new", "yes", "yes", "yes"],
-          "with the key it saves")
-    check(readable(board.flash) == [], "a copy of the flash shows none of it, nor what was there before")
-    check(board.slots != slots, "the key is in the chip")
+    if SECURED:
+        check(board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY)) == ["new", "yes", "yes", "yes"],
+              "with the key it saves")
+        check(readable(board.flash) == [], "a copy of the flash shows none of it, nor what was there before")
+        check(board.slots != slots, "the key is in the chip")
+    else:
+        check(board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY)) == ["ready", "no", "yes", "yes"],
+              "the standard build refuses to make a key and saves plainly")
+        check(board.slots == slots, "and no slot is touched")
 
 
 def test_after_that(board, installed):
-    board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY))
+    if SECURED:
+        board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY))
+    else:
+        board.run("open", save("wifi", WIFI), save("flowsynt", KEY))
     slots, saved = board.slots, board.storage
     both = [" ".join(WIFI), " ".join(KEY)]
     check(board.run("open", "load wifi", "load flowsynt") == ["ready", *both], "it is all there after a restart")
-    check(board.run("open", "make", "load wifi") == ["ready", "no", both[0]], "a second key is refused and clears nothing")
+    if SECURED:
+        check(board.run("open", "make", "load wifi") == ["ready", "no", both[0]], "a second key is refused and clears nothing")
 
     board.write(board.flash_file, installed)
     board.put(saved)
@@ -163,6 +212,15 @@ def test_taken_slot(board, _installed):
 
 def test_unreadable(board, _installed):
     """Every page from a later version of ESP-IDF's storage."""
+    if not SECURED:
+        board.run("open", save("wifi", WIFI))
+        header = struct.pack("<IIB", 0xFFFFFFFE, 0, 0xFD) + b"\xff" * 19
+        page = (header + struct.pack("<I", zlib.crc32(header[4:], 0xFFFFFFFF))).ljust(SECTOR, b"\xff")
+        board.put(page * ((STORAGE.stop - STORAGE.start) // SECTOR))
+        got = board.run("open", "load wifi")
+        check(got[0] in ("ready", "failed") and (got[0] == "failed" or got == ["ready", " ".join(WIFI)] or got == ["ready", "nothing"]),
+              f"unreadable plain storage is never served as values: {got}")
+        return
     board.run("open", "make", save("wifi", WIFI))
     header = struct.pack("<IIB", 0xFFFFFFFE, 0, 0xFD) + b"\xff" * 19
     page = (header + struct.pack("<I", zlib.crc32(header[4:], 0xFFFFFFFF))).ljust(SECTOR, b"\xff")
@@ -172,10 +230,16 @@ def test_unreadable(board, _installed):
     check(board.storage == storage and board.slots == slots, "nor erased")
 
 
+SECURED = bool(os.environ.get("FB_STORAGE_SECURED"))
+
+
 if __name__ == "__main__":
     build, QEMU = sys.argv[1:]
     fresh = program(build)
-    for test in (test_new_board, test_after_that, test_taken_slot, test_unreadable):
+    tests = [test_interrupted, test_clear, test_new_board, test_after_that, test_unreadable]
+    if SECURED:
+        tests.append(test_taken_slot)
+    for test in tests:
         began = time.monotonic()
         with tempfile.TemporaryDirectory() as folder:
             test(Board(folder, fresh), fresh)

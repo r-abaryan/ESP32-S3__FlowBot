@@ -11,12 +11,12 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # credentials must never be committed. Provision them at runtime
 # (see docs/API.md pairing flow and docs/ARCHITECTURE.md security).
 # --- Security / transport (hardware-independent defaults) ---
-# What the board saves is encrypted with a key inside the chip (main/storage.c).
-# Slot 5, always: another one would lose what is saved. Flash encryption cannot
-# use slot 5 (a fault of the chip), so 0 to 4 stay free for it.
-CONFIG_NVS_ENCRYPTION=y
-CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
-CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5
+# Standard build (this file): credentials are plain NVS and no eFuse is
+# ever programmed (main/storage.c). The secured variant, once a person
+# asks for it, is firmware/sdkconfig.secured.defaults plus
+# FB_STORAGE_SECURED=1; it contains the encryption settings below and
+# must never be merged into this file. Nothing may be saved by the
+# secured build without encryption.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 # (esp_websocket_client 1.9 has no such Kconfig in IDF 5.3.2; default WS

@@ -6,7 +6,7 @@ import sys
 
 from device_peer import Server, Socket, check, finish
 
-BUTTON = json.dumps({"v": 1, "type": "button", "id": "press-1"}).encode()
+BUTTON = json.dumps({"v": 1, "type": "hello", "board": "test", "firmware": "0.0.0", "battery": None}).encode()
 
 
 def bodies(server):
@@ -43,9 +43,9 @@ def frames(server, key):
     device.frame(BUTTON[:10], final=False)
     device.frame(b"beat", opcode=0x9)
     device.frame(BUTTON[10:], opcode=0)
-    check(device.receive() == (0xA, b"beat") and device.message()["type"] == "button.result", "a message in fragments is read, with a ping between them")
-    while device.message()["type"] != "notification":
-        pass
+    check(device.receive() == (0xA, b"beat"), "a ping between fragments is answered")
+    check(server.flowsynt.received and server.flowsynt.received[-1]["type"] == "hello",
+          "the fragmented hello reached the server whole")
     for name, payload, opcode in (("no JSON", b"{oops", 0x1), ("bytes that are no text", b"\xff", 0x1), ("a binary message", BUTTON, 0x2)):
         device.frame(payload, opcode=opcode)
         check(device.message() == {"v": 1, "type": "error", "code": "bad_message"}, f"bad_message for {name}")

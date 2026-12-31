@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include "esp_http_server.h"
+#include "lwip/sockets.h"
+#include "lwip/inet.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_random.h"
@@ -25,6 +27,43 @@ static httpd_handle_t s_server;
 static char s_ssid[FB_WIFI_SSID_MAX];
 static char s_password[PASSWORD_LENGTH + 1];
 static bool s_needs_key;
+/* The only address the setup page may be served at. In AP+STA mode the
+ * same httpd server is reachable at the home address too, so a request
+ * that did not arrive through the board's own Wi-Fi is refused here
+ * before anything is shown or taken. The AP address is the ESP-IDF
+ * default for the AP netif; it is checked, not just expected. */
+#define PORTAL_AP_ADDRESS "192.168.4.1"
+
+static bool from_own_wifi(httpd_req_t *request) {
+    /* The socket's own local address decides, and only that: a Host
+     * header can be written by anyone who can reach the server, so it
+     * is never trusted here. Fail closed on anything unexpected. */
+    int socket = httpd_req_to_sockfd(request);
+    struct sockaddr_storage local;
+    socklen_t size = sizeof(local);
+    if (socket < 0 || getsockname(socket, (struct sockaddr *)&local, &size) != 0)
+        return false;
+    if (local.ss_family == AF_INET6) {
+#if CONFIG_LWIP_IPV6
+        const struct in6_addr *addr6 = &((struct sockaddr_in6 *)&local)->sin6_addr;
+        /* An IPv4 socket on a dual-stack stack arrives mapped. */
+        static const uint8_t mapped_prefix[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        if (memcmp(addr6->s6_addr, mapped_prefix, sizeof(mapped_prefix)) == 0) {
+            char text[INET_ADDRSTRLEN];
+            return inet_ntop(AF_INET, addr6->s6_addr + 12, text, sizeof(text)) != NULL &&
+                   strcmp(text, PORTAL_AP_ADDRESS) == 0;
+        }
+#endif
+        return false;
+    }
+    if (local.ss_family == AF_INET) {
+        const struct in_addr *addr = &((struct sockaddr_in *)&local)->sin_addr;
+        char text[INET_ADDRSTRLEN];
+        return inet_ntop(AF_INET, addr, text, sizeof(text)) != NULL &&
+               strcmp(text, PORTAL_AP_ADDRESS) == 0;
+    }
+    return false;
+}
 
 static const char PAGE_START[] =
     "<!doctype html><html lang=en><meta charset=utf-8>"
@@ -45,9 +84,12 @@ static const char PAGE_START[] =
 
 static const char PAGE_KEY[] =
     "<label><input type=checkbox name=make_key value=yes required> "
-    "Let this board make its own key"
-    "<small>It encrypts what the board saves. The board makes it once and it stays "
-    "in the chip for good. You never need to know it.</small></label>";
+    "Let this board make its own key, in the chip, for good"
+    "<small>It encrypts what the board saves and never leaves the chip. "
+    "Sending this form does <b>not</b> make it: the board then asks you to hold "
+    "its screen for 3 seconds within 30 seconds, and only that hold makes it. "
+    "Making it erases whatever an earlier program left in the save space. "
+    "You never need to know the key itself.</small></label>";
 
 static const char PAGE_END[] = "<button>Connect</button></form></html>";
 
@@ -63,6 +105,8 @@ static esp_err_t refuse(httpd_req_t *request, const char *status, const char *wh
 }
 
 static esp_err_t show_page(httpd_req_t *request) {
+    if (!from_own_wifi(request))
+        return refuse(request, "404 Not Found", "Not found.");
     httpd_resp_set_type(request, "text/html");
     esp_err_t sent = httpd_resp_sendstr_chunk(request, PAGE_START);
     if (sent == ESP_OK && s_needs_key) sent = httpd_resp_sendstr_chunk(request, PAGE_KEY);
@@ -89,6 +133,9 @@ static bool agreed_to_key(const char *body, size_t length) {
 }
 
 static esp_err_t submitted(httpd_req_t *request) {
+    if (!from_own_wifi(request))
+        return refuse(request, "404 Not Found", "Not found.");
+#endif
     static char body[BODY_MAX];
     size_t length = request->content_len;
     if (length > sizeof(body))
@@ -101,7 +148,7 @@ static esp_err_t submitted(httpd_req_t *request) {
         !fb_form_field(body, length, "code", event.page.code, sizeof(event.page.code)))
         return refuse(request, "400 Bad Request", "Something in the form is too long. Go back and check it.");
     if (s_needs_key && !agreed_to_key(body, length))
-        return refuse(request, "400 Bad Request", "Nothing is saved without the board's own key. Go back and tick its box.");
+        return refuse(request, "400 Bad Request", "Tick the box first: without it nothing is saved, and no key is made. Go back and tick it.");
     if (!fb_net_post(&event))
         return refuse(request, "503 Service Unavailable", "The device is busy. Go back and try again.");
     httpd_resp_set_type(request, "text/html");
@@ -131,7 +178,10 @@ static bool start_access_point(void) {
     };
     memcpy(config.ap.ssid, s_ssid, strlen(s_ssid));
     memcpy(config.ap.password, s_password, sizeof(s_password));
-    return esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK &&
+    /* AP only while the page is open: the radio itself is the isolation,
+     * and the Host/socket check above is the second lock. Joining the
+     * home Wi-Fi happens after the page closes. */
+    return esp_wifi_set_mode(WIFI_MODE_AP) == ESP_OK &&
            esp_wifi_set_config(WIFI_IF_AP, &config) == ESP_OK;
 }
 

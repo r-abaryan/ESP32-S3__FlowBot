@@ -1,7 +1,6 @@
 /* The device's side of docs/API.md - see include/flowbot/device_client.h. */
 #include "flowbot/device_client.h"
 
-#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -11,6 +10,9 @@
 /* The wait before trying again: half a second, doubling up to half a minute. */
 #define RETRY_FIRST_MS 500u
 #define RETRY_LONGEST_MS 30000u
+/* How long to wait for hello_ack after the hello. FlowSynt answers at once,
+ * so a connection that stays silent this long is ended and tried again. */
+#define HELLO_TIMEOUT_MS 10000u
 
 static void copy_text(char *to, size_t cap, const char *from) {
     size_t length = strlen(from);
@@ -117,6 +119,7 @@ static void pair(fb_client_t *client, uint64_t now_ms) {
     if (client->connection) {
         client->platform.close(client->platform.ctx);
         client->connection = false;
+        client->hello_sent = false;
         tell_link(client, FB_LINK_CONNECTING, FB_UNPAIRED_NEW, "");
     }
 
@@ -162,8 +165,23 @@ static void connect(fb_client_t *client, uint64_t now_ms) {
     /* "https://host" becomes "wss://host", "http://host" becomes "ws://host". */
     char url[192];
     snprintf(url, sizeof(url), "ws%s" FB_PATH_CONNECT, client->base_url + strlen("http"));
+    client->hello_sent = false;
     client->connection = client->platform.open(client->platform.ctx, url, client->key);
     if (!client->connection) wait_before_retry(client, now_ms);
+}
+
+/* The hello could not go out, or its answer never came: end it and try
+ * again, as fb_client_closed() would. The close tells nobody anything
+ * more, so the link and its failures are settled here. */
+static void hello_failed(fb_client_t *client, uint64_t now_ms) {
+    client->hello_sent = false;
+    if (client->connection) {
+        client->connection = false;
+        client->platform.close(client->platform.ctx);
+    }
+    wait_before_retry(client, now_ms);
+    tell_link(client, client->key[0] ? FB_LINK_CONNECTING : FB_LINK_UNPAIRED,
+              FB_UNPAIRED_NEW, "");
 }
 
 void fb_client_step(fb_client_t *client, uint64_t now_ms) {
@@ -172,9 +190,14 @@ void fb_client_step(fb_client_t *client, uint64_t now_ms) {
         pair(client, now_ms);
     else if (client->key[0] && !client->connection)
         connect(client, now_ms);
+    else if (client->hello_sent && client->link != FB_LINK_ONLINE &&
+             now_ms - client->hello_at_ms >= HELLO_TIMEOUT_MS)
+        /* online_since_ms is the hello_ack's time, so the link test keeps
+         * a late answer's client from re-closing a good connection. */
+        hello_failed(client, now_ms);
 }
 
-void fb_client_opened(fb_client_t *client) {
+void fb_client_opened(fb_client_t *client, uint64_t now_ms) {
     char battery[12] = "null", hello[256];
     if (client->battery >= 0)
         snprintf(battery, sizeof(battery), "%d", client->battery);
@@ -182,13 +205,19 @@ void fb_client_opened(fb_client_t *client) {
              "{\"v\":1,\"type\":\"" FB_MSG_HELLO "\",\"board\":\"%s\","
              "\"firmware\":\"%s\",\"battery\":%s}",
              client->board, client->firmware, battery);
-    client->platform.send(client->platform.ctx, hello);
+    if (!client->connection || !client->platform.send(client->platform.ctx, hello)) {
+        hello_failed(client, now_ms);
+        return;
+    }
+    client->hello_sent = true;
+    client->hello_at_ms = now_ms;
 }
 
 void fb_client_closed(fb_client_t *client, int http_status, int close_code,
                       uint64_t now_ms) {
     if (!client->connection) return;
     client->connection = false;
+    client->hello_sent = false;
     if (http_status == FB_HTTP_NOT_PAIRED || close_code == FB_CLOSE_REMOVED) {
         forget_key(client);
         retry_now(client);
@@ -240,31 +269,6 @@ static void received_notice(fb_client_t *client, const char *message) {
     tell(client, &event);
 }
 
-/* Only the answer to the last press counts: a late one is about something the
- * person has pressed again since. */
-static void received_press(fb_client_t *client, const char *message) {
-    static const char *const results[FB_PRESS_RESULTS] = {
-        [FB_PRESS_STARTED] = "started",
-        [FB_PRESS_BUSY] = "busy",
-        [FB_PRESS_STOPPED] = "stopped",
-        [FB_PRESS_WAIT] = "wait",
-        [FB_PRESS_LIMIT] = "limit",
-        [FB_PRESS_NO_TASK] = "no_task",
-        [FB_PRESS_FAILED] = "failed",
-    };
-    fb_client_event_t event = {.kind = FB_CLIENT_EV_PRESS};
-    char id[FB_CLIENT_PRESS_MAX], result[16];
-    if (!client->press[0] || !fb_json_get(message, "id", id, sizeof(id)) ||
-        strcmp(id, client->press) != 0 ||
-        !fb_json_get(message, "result", result, sizeof(result)))
-        return;
-    client->press[0] = '\0';
-    int place = place_of(result, results, FB_PRESS_RESULTS);
-    if (place < 0) return;
-    event.press = (fb_press_t)place;
-    tell(client, &event);
-}
-
 void fb_client_received(fb_client_t *client, const char *message,
                         uint64_t now_ms) {
     char version[8], type[32];
@@ -276,30 +280,28 @@ void fb_client_received(fb_client_t *client, const char *message,
         return;
     }
     if (strcmp(type, FB_MSG_HELLO_ACK) == 0) {
-        char name[FB_CLIENT_NAME_MAX] = "";
+        /* Its answer, for this device: another device's name goes with a
+         * connection that is not ours to use, so it is ended like a hello
+         * that never came. Once online, though, a repeated or garbled
+         * answer is just noise on a good connection. */
+        char device_id[FB_CLIENT_ID_MAX], name[FB_CLIENT_NAME_MAX] = "";
+        if (client->link != FB_LINK_ONLINE &&
+            (!fb_json_get(message, "device_id", device_id, sizeof(device_id)) ||
+             strcmp(device_id, client->device_id) != 0)) {
+            hello_failed(client, now_ms);
+            return;
+        }
         fb_json_get(message, "name", name, sizeof(name));
+        client->hello_sent = false;
         client->online_since_ms = now_ms;
         tell_link(client, FB_LINK_ONLINE, FB_UNPAIRED_NEW, name);
     } else if (strcmp(type, FB_MSG_AGENT_STATE) == 0) {
         received_state(client, message);
     } else if (strcmp(type, FB_MSG_NOTIFICATION) == 0) {
         received_notice(client, message);
-    } else if (strcmp(type, FB_MSG_BUTTON_RESULT) == 0) {
-        received_press(client, message);
     } else if (strcmp(type, FB_MSG_ERROR) == 0) {
         client->refused++;
     }
-}
-
-bool fb_client_press(fb_client_t *client) {
-    if (client->link != FB_LINK_ONLINE) return false;
-    /* Random as well as counted: the count starts again at each restart. */
-    snprintf(client->press, sizeof(client->press), "%08" PRIx32 "-%" PRIu32,
-             client->platform.random(client->platform.ctx), ++client->presses);
-    char message[96];
-    snprintf(message, sizeof(message),
-             "{\"v\":1,\"type\":\"" FB_MSG_BUTTON "\",\"id\":\"%s\"}", client->press);
-    return client->platform.send(client->platform.ctx, message);
 }
 
 /* -- Setting up -- */

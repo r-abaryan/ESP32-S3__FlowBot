@@ -11,7 +11,6 @@ What the owner or the FlowBot would do is asked at addresses that FlowSynt does 
   POST /mock/code                               a new pairing code
   POST /mock/state   {"state", "text"}          what the face shows
   POST /mock/notify  {"kind", "text"}           a notice
-  POST /mock/button  {"result"}                 the answer to every new press; null: by the state
   POST /mock/drop                               the connection breaks; the device stays paired
   POST /mock/remove                             the owner removes the device
 """
@@ -63,8 +62,6 @@ def refusal_of(message):
     if message.get("type") == "hello":
         good = label(message.get("board")) and label(message.get("firmware")) \
             and "battery" in message and battery(message["battery"])
-    elif message.get("type") == "button":
-        good = isinstance(message.get("id"), str) and ID.fullmatch(message["id"])
     else:
         return "unknown_type"
     return None if good else "bad_message"
@@ -163,8 +160,6 @@ class FlowSynt:
         self.device_id = None
         self.connection = None
         self.state = {"state": "idle", "text": "Ready"}
-        self.press_result = None  # what the tests asked for
-        self.started = set()    # the presses that started the task
         self.received = []      # the device's messages, for the tests
 
     def new_code(self):
@@ -233,26 +228,6 @@ class FlowSynt:
             return
         with self.lock:
             self.received.append(message)
-        if message["type"] == "button":
-            self.press(connection, message["id"])
-
-    def answer_presses_with(self, result):
-        with self.lock:
-            self.press_result = result
-
-    def press(self, connection, press):
-        """A press that started the task starts it once, however often it is sent. The task here is over at once."""
-        with self.lock:
-            again = press in self.started
-            by_state = {"Ready": "started", "Stopped": "stopped"}.get(self.state["text"], "busy")
-            result = "started" if again else self.press_result or by_state
-            if result == "started":
-                self.started.add(press)
-        connection.send("button.result", id=press, result=result)
-        if result == "started" and not again:
-            self.show("thinking", "Working")
-            self.show("idle", "Ready")
-            connection.send("notification", id=f"run-{press}"[:64], kind="finished", text="Finished")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -308,8 +283,6 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/mock/notify":
             if flowsynt.connection:
                 flowsynt.connection.send("notification", id=uuid.uuid4().hex, kind=body["kind"], text=body["text"])
-        elif self.path == "/mock/button":
-            flowsynt.answer_presses_with(body["result"])
         elif self.path == "/mock/drop":
             if flowsynt.connection:
                 flowsynt.connection.cut()

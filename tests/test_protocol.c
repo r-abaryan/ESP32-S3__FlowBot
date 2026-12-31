@@ -18,11 +18,9 @@ static int checks = 0, failures = 0;
 
 static void test_wire_names(void) {
     CHECK(strcmp(FB_MSG_HELLO, "hello") == 0, "FB_MSG_HELLO");
-    CHECK(strcmp(FB_MSG_BUTTON, "button") == 0, "FB_MSG_BUTTON");
     CHECK(strcmp(FB_MSG_HELLO_ACK, "hello_ack") == 0, "FB_MSG_HELLO_ACK");
     CHECK(strcmp(FB_MSG_AGENT_STATE, "agent.state") == 0, "FB_MSG_AGENT_STATE");
     CHECK(strcmp(FB_MSG_NOTIFICATION, "notification") == 0, "FB_MSG_NOTIFICATION");
-    CHECK(strcmp(FB_MSG_BUTTON_RESULT, "button.result") == 0, "FB_MSG_BUTTON_RESULT");
     CHECK(strcmp(FB_MSG_ERROR, "error") == 0, "FB_MSG_ERROR");
     CHECK(FB_PROTOCOL_VERSION == 1, "protocol version is 1");
 }

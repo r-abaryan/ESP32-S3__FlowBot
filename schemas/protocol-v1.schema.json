@@ -4,40 +4,217 @@
   "title": "FlowBot device messages, version 1",
   "description": "What a device and FlowSynt say to each other (docs/API.md). Receivers ignore fields they do not know, so a field can be added without a new version.",
   "$defs": {
-    "label": {"description": "Printable ASCII.", "type": "string", "pattern": "^[ -~]{1,40}$"},
-    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
-
-    "pairRequest": {"type": "object", "required": ["code", "board", "firmware"],
+    "label": {
+      "description": "Printable ASCII.",
+      "type": "string",
+      "pattern": "^[ -~]{1,40}$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "pairRequest": {
+      "type": "object",
+      "required": [
+        "code",
+        "board",
+        "firmware"
+      ],
       "properties": {
-        "code": {"description": "As typed: capitals, spaces and the dash do not matter.", "type": "string", "minLength": 8, "maxLength": 40},
-        "board": {"$ref": "#/$defs/label"},
-        "firmware": {"$ref": "#/$defs/label"}}},
-    "pairResponse": {"type": "object", "required": ["device_id", "key", "name"],
+        "code": {
+          "description": "As typed: capitals, spaces and the dash do not matter.",
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 40
+        },
+        "board": {
+          "$ref": "#/$defs/label"
+        },
+        "firmware": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    "pairResponse": {
+      "type": "object",
+      "required": [
+        "device_id",
+        "key",
+        "name"
+      ],
       "properties": {
-        "device_id": {"$ref": "#/$defs/id"},
-        "key": {"description": "Shown this once. Goes in the Authorization header, never in an address.", "type": "string", "pattern": "^[A-Za-z0-9_-]{32,128}$"},
-        "name": {"description": "The FlowBot's name.", "type": "string", "minLength": 1}}},
-    "refusal": {"type": "object", "required": ["error"],
-      "properties": {"error": {"type": "string", "minLength": 1}}},
-
-    "fromFlowSynt": {"oneOf": [
-      {"type": "object", "required": ["v", "type", "device_id", "name"],
-        "properties": {"v": {"const": 1}, "type": {"const": "hello_ack"}, "device_id": {"$ref": "#/$defs/id"}, "name": {"type": "string", "minLength": 1}}},
-      {"type": "object", "required": ["v", "type", "state", "text"],
-        "properties": {"v": {"const": 1}, "type": {"const": "agent.state"}, "state": {"enum": ["thinking", "approval", "idle"]}, "text": {"$ref": "#/$defs/label"}}},
-      {"type": "object", "required": ["v", "type", "id", "kind", "text"],
-        "properties": {"v": {"const": 1}, "type": {"const": "notification"}, "id": {"$ref": "#/$defs/id"}, "kind": {"enum": ["finished", "partial", "failed"]}, "text": {"$ref": "#/$defs/label"}}},
-      {"type": "object", "required": ["v", "type", "id", "result"],
-        "properties": {"v": {"const": 1}, "type": {"const": "button.result"}, "id": {"$ref": "#/$defs/id"}, "result": {"enum": ["started", "busy", "stopped", "wait", "limit", "no_task", "failed"]}}},
-      {"type": "object", "required": ["v", "type", "code"],
-        "properties": {"v": {"const": 1}, "type": {"const": "error"}, "code": {"enum": ["bad_message", "unknown_type", "unsupported_version"]}}}
-    ]},
-    "fromDevice": {"oneOf": [
-      {"type": "object", "required": ["v", "type", "board", "firmware", "battery"],
-        "properties": {"v": {"const": 1}, "type": {"const": "hello"}, "board": {"$ref": "#/$defs/label"}, "firmware": {"$ref": "#/$defs/label"},
-          "battery": {"description": "Percent, or null when there is none or it is not known.", "type": ["integer", "null"], "minimum": 0, "maximum": 100}}},
-      {"type": "object", "required": ["v", "type", "id"],
-        "properties": {"v": {"const": 1}, "type": {"const": "button"}, "id": {"$ref": "#/$defs/id"}}}
-    ]}
+        "device_id": {
+          "$ref": "#/$defs/id"
+        },
+        "key": {
+          "description": "Shown this once. Goes in the Authorization header, never in an address.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{32,128}$"
+        },
+        "name": {
+          "description": "The FlowBot's name.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "refusal": {
+      "type": "object",
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "fromFlowSynt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "type",
+            "device_id",
+            "name"
+          ],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "hello_ack"
+            },
+            "device_id": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "type",
+            "state",
+            "text"
+          ],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "agent.state"
+            },
+            "state": {
+              "enum": [
+                "thinking",
+                "approval",
+                "idle"
+              ]
+            },
+            "text": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "type",
+            "id",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "notification"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "enum": [
+                "finished",
+                "partial",
+                "failed"
+              ]
+            },
+            "text": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "type",
+            "code"
+          ],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "error"
+            },
+            "code": {
+              "enum": [
+                "bad_message",
+                "unknown_type",
+                "unsupported_version"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "fromDevice": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "v",
+            "type",
+            "board",
+            "firmware",
+            "battery"
+          ],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "hello"
+            },
+            "board": {
+              "$ref": "#/$defs/label"
+            },
+            "firmware": {
+              "$ref": "#/$defs/label"
+            },
+            "battery": {
+              "description": "Percent, or null when there is none or it is not known.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        }
+      ]
+    }
   }
 }

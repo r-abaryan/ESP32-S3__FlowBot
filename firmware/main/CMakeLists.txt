@@ -26,8 +26,6 @@ idf_component_register(
         esp_timer
         lvgl
         nvs_flash
-        nvs_sec_provider
-        efuse
         esp_wifi
         esp_netif
         esp_event
@@ -40,3 +38,12 @@ idf_component_register(
         heap
 )
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FB_HAVE_LVGL LV_CONF_INCLUDE_SIMPLE)
+if(FB_STORAGE_SECURED)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE nvs_sec_provider efuse)
+endif()
+# The secured variant is asked for at build time
+# (idf.py -DFB_STORAGE_SECURED=1, via sdkconfig.secured.defaults). The
+# standard build never defines it, so it contains no eFuse programming.
+if(FB_STORAGE_SECURED)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE FB_STORAGE_SECURED=1)
+endif()

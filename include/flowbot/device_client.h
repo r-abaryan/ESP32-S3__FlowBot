@@ -25,7 +25,6 @@ extern "C" {
 #define FB_CLIENT_LABEL_MAX 41  /* board, firmware: 40 characters */
 #define FB_CLIENT_NAME_MAX 256
 #define FB_CLIENT_TEXT_MAX 64
-#define FB_CLIENT_PRESS_MAX 24  /* 8 hexadecimal digits, a dash, a count */
 #define FB_CLIENT_MESSAGE_MAX 1024
 
 typedef struct {
@@ -61,21 +60,9 @@ typedef enum {
 typedef enum { FB_NOTICE_FINISHED, FB_NOTICE_PARTIAL, FB_NOTICE_FAILED } fb_notice_t;
 
 typedef enum {
-    FB_PRESS_STARTED,
-    FB_PRESS_BUSY,
-    FB_PRESS_STOPPED,
-    FB_PRESS_WAIT, /* too soon after the last start */
-    FB_PRESS_LIMIT,
-    FB_PRESS_NO_TASK,
-    FB_PRESS_FAILED, /* FlowSynt could not start it */
-    FB_PRESS_RESULTS,
-} fb_press_t;
-
-typedef enum {
     FB_CLIENT_EV_LINK = 1, /* link, unpaired; online: text is the FlowBot's name */
     FB_CLIENT_EV_STATE,    /* state, text */
     FB_CLIENT_EV_NOTICE,   /* notice, text */
-    FB_CLIENT_EV_PRESS,    /* press: what the button did */
 } fb_client_event_kind_t;
 
 typedef struct {
@@ -84,7 +71,6 @@ typedef struct {
     fb_unpaired_t unpaired;
     fb_state_t state;
     fb_notice_t notice;
-    fb_press_t press;
     char text[FB_CLIENT_NAME_MAX];
 } fb_client_event_t;
 
@@ -108,8 +94,8 @@ typedef struct {
     uint64_t online_since_ms;
     uint32_t failures; /* in a row: each doubles the wait */
     uint64_t retry_at_ms;
-    uint32_t presses;
-    char press[FB_CLIENT_PRESS_MAX]; /* the last one's ID, until its answer */
+    bool hello_sent;       /* hello sent, its answer not yet taken */
+    uint64_t hello_at_ms;  /* when it was sent */
 
     /* For the diagnostics line. */
     uint32_t unreadable;    /* messages from FlowSynt that were none */
@@ -132,15 +118,12 @@ void fb_client_use_code(fb_client_t *client, const char *code);
 void fb_client_step(fb_client_t *client, uint64_t now_ms);
 
 /* What happened on the connection. */
-void fb_client_opened(fb_client_t *client);
+void fb_client_opened(fb_client_t *client, uint64_t now_ms);
 void fb_client_received(fb_client_t *client, const char *text, uint64_t now_ms);
 /* It ended, or never opened. http_status: the answer to opening it, 0 when
  * there was none. close_code: from FlowSynt's close frame, or 0. */
 void fb_client_closed(fb_client_t *client, int http_status, int close_code,
                       uint64_t now_ms);
-
-/* The button. False when it could not be sent. */
-bool fb_client_press(fb_client_t *client);
 
 #ifdef __cplusplus
 }

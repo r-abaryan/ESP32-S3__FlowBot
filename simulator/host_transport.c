@@ -283,7 +283,7 @@ static void read_frame(fb_host_t *host) {
 void fb_host_poll(fb_host_t *host, int wait_ms) {
     if (host->opening) {
         host->opening = false;
-        if (host->stream.socket >= 0) fb_client_opened(host->client);
+        if (host->stream.socket >= 0) fb_client_opened(host->client, fb_host_now_ms());
         else ended(host, 0);
         return;
     }

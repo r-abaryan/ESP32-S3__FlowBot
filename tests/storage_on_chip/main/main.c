@@ -40,6 +40,14 @@ static void obey(char *line) {
         answer(nvs_flash_init_partition(NVS_DEFAULT_PART_NAME) == ESP_OK ? "yes" : "no");
     } else if (strcmp(words[0], "save") == 0 && count == 4) {
         answer(fb_storage_save(words[1], "a", words[2], "b", words[3]) ? "yes" : "no");
+    } else if (strcmp(words[0], "clear") == 0) {
+        answer(fb_storage_clear_all() ? "yes" : "no");
+    } else if (strcmp(words[0], "cut") == 0 && count == 4) {
+        /* A save that runs into the power cut: the test kills the board
+         * while this is in flight, at an arbitrary point. */
+        printf("= saving\n");
+        fflush(stdout);
+        answer(fb_storage_save(words[1], "a", words[2], "b", words[3]) ? "yes" : "no");
     } else if (strcmp(words[0], "forget") == 0 && count == 2) {
         answer(fb_storage_save(words[1], "a", NULL, "b", NULL) ? "yes" : "no");
     } else if (strcmp(words[0], "load") == 0 && count == 2) {

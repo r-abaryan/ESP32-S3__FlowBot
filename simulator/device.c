@@ -62,7 +62,6 @@ static void on_client(void *ctx, const fb_client_event_t *event) {
 static void show_commands(void) {
     fputs("Type a command and press Enter:\n"
           "  code XXXX-XXXX  pair, with the code from Add device in FlowSynt\n"
-          "  button          press the device's button\n"
           "  quit            stop\n", stderr);
 }
 
@@ -72,9 +71,6 @@ static bool obey(char *line) {
     if (strcmp(line, "quit") == 0) return false;
     if (strncmp(line, "code ", 5) == 0) {
         fb_client_use_code(&s_client, line + 5);
-    } else if (strcmp(line, "button") == 0) {
-        if (!fb_client_press(&s_client))
-            handle(&(fb_app_event_t){.kind = FB_APP_EV_PRESS_FAILED});
     } else {
         show_commands();
     }

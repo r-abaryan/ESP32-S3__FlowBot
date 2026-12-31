@@ -2,74 +2,245 @@
   "about": "Messages both sides must agree on. FlowSynt's tests read a copy of this file: change both together.",
   "pairRequest": {
     "valid": [
-      {"code": "WDJB-MJHT", "board": "ES3C28P", "firmware": "0.2.0"},
-      {"code": " wdjb mjht ", "board": "simulator", "firmware": "0.2.0"}
+      {
+        "code": "WDJB-MJHT",
+        "board": "ES3C28P",
+        "firmware": "0.2.0"
+      },
+      {
+        "code": " wdjb mjht ",
+        "board": "simulator",
+        "firmware": "0.2.0"
+      }
     ],
     "invalid": [
       {},
-      {"code": "WDJB", "board": "ES3C28P", "firmware": "0.2.0"},
-      {"code": 12345678, "board": "ES3C28P", "firmware": "0.2.0"},
-      {"code": "WDJB-MJHT", "firmware": "0.2.0"},
-      {"code": "WDJB-MJHT", "board": "", "firmware": "0.2.0"},
-      {"code": "WDJB-MJHT", "board": "ES3\u0000C28P", "firmware": "0.2.0"}
+      {
+        "code": "WDJB",
+        "board": "ES3C28P",
+        "firmware": "0.2.0"
+      },
+      {
+        "code": 12345678,
+        "board": "ES3C28P",
+        "firmware": "0.2.0"
+      },
+      {
+        "code": "WDJB-MJHT",
+        "firmware": "0.2.0"
+      },
+      {
+        "code": "WDJB-MJHT",
+        "board": "",
+        "firmware": "0.2.0"
+      },
+      {
+        "code": "WDJB-MJHT",
+        "board": "ES3\u0000C28P",
+        "firmware": "0.2.0"
+      }
     ]
   },
   "pairResponse": {
-    "valid": [{"device_id": "0b9d1f0e-6f0a-4a57-9d0e-1b1f3a4c5d6e", "key": "example_key_example_key_example_key_example", "name": "Weather bot"}],
+    "valid": [
+      {
+        "device_id": "0b9d1f0e-6f0a-4a57-9d0e-1b1f3a4c5d6e",
+        "key": "example_key_example_key_example_key_example",
+        "name": "Weather bot"
+      }
+    ],
     "invalid": [
-      {"device_id": "0b9d1f0e-6f0a-4a57-9d0e-1b1f3a4c5d6e", "name": "Weather bot"},
-      {"device_id": "a b", "key": "example_key_example_key_example_key_example", "name": "Weather bot"}
+      {
+        "device_id": "0b9d1f0e-6f0a-4a57-9d0e-1b1f3a4c5d6e",
+        "name": "Weather bot"
+      },
+      {
+        "device_id": "a b",
+        "key": "example_key_example_key_example_key_example",
+        "name": "Weather bot"
+      }
     ]
   },
   "fromFlowSynt": {
     "valid": [
-      {"v": 1, "type": "hello_ack", "device_id": "0b9d1f0e-6f0a-4a57-9d0e-1b1f3a4c5d6e", "name": "Weather bot"},
-      {"v": 1, "type": "agent.state", "state": "thinking", "text": "Working"},
-      {"v": 1, "type": "agent.state", "state": "approval", "text": "Waiting for you"},
-      {"v": 1, "type": "agent.state", "state": "idle", "text": "Paused"},
-      {"v": 1, "type": "agent.state", "state": "idle", "text": "Stopped"},
-      {"v": 1, "type": "agent.state", "state": "idle", "text": "Ready"},
-      {"v": 1, "type": "agent.state", "state": "idle", "text": "Ready", "a_later_field": true},
-      {"v": 1, "type": "notification", "id": "run-1", "kind": "finished", "text": "Finished"},
-      {"v": 1, "type": "notification", "id": "run-2", "kind": "partial", "text": "Partly finished"},
-      {"v": 1, "type": "notification", "id": "run-3", "kind": "failed", "text": "Stopped. Look in FlowSynt"},
-      {"v": 1, "type": "button.result", "id": "press-1", "result": "started"},
-      {"v": 1, "type": "button.result", "id": "press-2", "result": "no_task"},
-      {"v": 1, "type": "button.result", "id": "press-3", "result": "busy"},
-      {"v": 1, "type": "button.result", "id": "press-4", "result": "stopped"},
-      {"v": 1, "type": "button.result", "id": "press-5", "result": "wait"},
-      {"v": 1, "type": "button.result", "id": "press-6", "result": "limit"},
-      {"v": 1, "type": "button.result", "id": "press-7", "result": "failed"},
-      {"v": 1, "type": "error", "code": "bad_message"}
+      {
+        "v": 1,
+        "type": "hello_ack",
+        "device_id": "0b9d1f0e-6f0a-4a57-9d0e-1b1f3a4c5d6e",
+        "name": "Weather bot"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "thinking",
+        "text": "Working"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "approval",
+        "text": "Waiting for you"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "idle",
+        "text": "Paused"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "idle",
+        "text": "Stopped"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "idle",
+        "text": "Ready"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "idle",
+        "text": "Ready",
+        "a_later_field": true
+      },
+      {
+        "v": 1,
+        "type": "notification",
+        "id": "run-1",
+        "kind": "finished",
+        "text": "Finished"
+      },
+      {
+        "v": 1,
+        "type": "notification",
+        "id": "run-2",
+        "kind": "partial",
+        "text": "Partly finished"
+      },
+      {
+        "v": 1,
+        "type": "notification",
+        "id": "run-3",
+        "kind": "failed",
+        "text": "Stopped. Look in FlowSynt"
+      },
+      {
+        "v": 1,
+        "type": "error",
+        "code": "bad_message"
+      }
     ],
     "invalid": [
-      {"v": 2, "type": "agent.state", "state": "idle", "text": "Ready"},
-      {"v": 1, "type": "agent.state", "state": "happy", "text": "Ready"},
-      {"v": 1, "type": "agent.state", "state": "idle"},
-      {"v": 1, "type": "button.result", "id": "press-1", "result": "maybe"},
-      {"v": 1, "type": "notification", "id": "run-1", "kind": "stopped", "text": "Stopped"},
-      {"v": 1, "type": "approval.request", "id": "card-1"}
+      {
+        "v": 2,
+        "type": "agent.state",
+        "state": "idle",
+        "text": "Ready"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "happy",
+        "text": "Ready"
+      },
+      {
+        "v": 1,
+        "type": "agent.state",
+        "state": "idle"
+      },
+      {
+        "v": 1,
+        "type": "notification",
+        "id": "run-1",
+        "kind": "stopped",
+        "text": "Stopped"
+      },
+      {
+        "v": 1,
+        "type": "approval.request",
+        "id": "card-1"
+      }
     ]
   },
   "fromDevice": {
     "valid": [
-      {"v": 1, "type": "hello", "board": "ES3C28P", "firmware": "0.2.0", "battery": 87},
-      {"v": 1, "type": "hello", "board": "simulator", "firmware": "0.2.0", "battery": null},
-      {"v": 1, "type": "button", "id": "press-1"},
-      {"v": 1, "type": "button", "id": "press-1", "a_later_field": true}
+      {
+        "v": 1,
+        "type": "hello",
+        "board": "ES3C28P",
+        "firmware": "0.2.0",
+        "battery": 87
+      },
+      {
+        "v": 1,
+        "type": "hello",
+        "board": "simulator",
+        "firmware": "0.2.0",
+        "battery": null
+      }
     ],
     "invalid": [
-      {"send": {"v": 2, "type": "button", "id": "press-1"}, "code": "unsupported_version"},
-      {"send": {"type": "button", "id": "press-1"}, "code": "unsupported_version"},
-      {"send": {"v": 1, "type": "approval.decision", "approval_id": "card-1", "decision": "approve"}, "code": "unknown_type"},
-      {"send": {"v": 1}, "code": "unknown_type"},
-      {"send": {"v": 1, "type": "button"}, "code": "bad_message"},
-      {"send": {"v": 1, "type": "button", "id": "a b"}, "code": "bad_message"},
-      {"send": {"v": 1, "type": "hello", "board": "ES3C28P", "firmware": "0.2.0", "battery": 101}, "code": "bad_message"},
-      {"send": {"v": 1, "type": "hello", "board": "ES3C28P", "firmware": "0.2.0", "battery": true}, "code": "bad_message"},
-      {"send": {"v": 1, "type": "hello", "board": "ES3C28P", "battery": 50}, "code": "bad_message"},
-      {"send": {"v": 1, "type": "hello", "board": "ES3\u202eC28P", "firmware": "0.2.0", "battery": 50}, "code": "bad_message"},
-      {"send": ["button"], "code": "bad_message"}
+      {
+        "send": {
+          "v": 1,
+          "type": "approval.decision",
+          "approval_id": "card-1",
+          "decision": "approve"
+        },
+        "code": "unknown_type"
+      },
+      {
+        "send": {
+          "v": 1
+        },
+        "code": "unknown_type"
+      },
+      {
+        "send": {
+          "v": 1,
+          "type": "hello",
+          "board": "ES3C28P",
+          "firmware": "0.2.0",
+          "battery": 101
+        },
+        "code": "bad_message"
+      },
+      {
+        "send": {
+          "v": 1,
+          "type": "hello",
+          "board": "ES3C28P",
+          "firmware": "0.2.0",
+          "battery": true
+        },
+        "code": "bad_message"
+      },
+      {
+        "send": {
+          "v": 1,
+          "type": "hello",
+          "board": "ES3C28P",
+          "battery": 50
+        },
+        "code": "bad_message"
+      },
+      {
+        "send": {
+          "v": 1,
+          "type": "hello",
+          "board": "ES3‮C28P",
+          "firmware": "0.2.0",
+          "battery": 50
+        },
+        "code": "bad_message"
+      },
+      {
+        "send": [],
+        "code": "bad_message"
+      }
     ]
   }
 }

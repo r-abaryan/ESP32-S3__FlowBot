@@ -18,7 +18,7 @@ extern "C" {
 #define FB_WIFI_SSID_MAX 33     /* 32 bytes (IEEE 802.11) */
 #define FB_WIFI_PASSWORD_MAX 65 /* 63 characters, or 64 hex digits (WPA2) */
 /* The platform carries them out after each event, which gives two at most. */
-#define FB_WIFI_COMMANDS_MAX 4
+#define FB_WIFI_COMMANDS_MAX 6
 
 typedef enum {
     FB_WIFI_SETUP = 0,  /* the device's own Wi-Fi and page are open */
@@ -37,6 +37,11 @@ typedef struct {
     fb_wifi_state_t state;
     char ssid[FB_WIFI_SSID_MAX];
     char password[FB_WIFI_PASSWORD_MAX];
+    /* The Wi-Fi that worked last, kept while a new one is tried, so a
+     * refusal gives it back. Empty until one has worked. */
+    char tried_ssid[FB_WIFI_SSID_MAX];
+    char tried_password[FB_WIFI_PASSWORD_MAX];
+    bool trying_new; /* ssid/password are new, not yet proven */
     bool proven;  /* this Wi-Fi has worked, so a failure means that it is away */
     bool refused; /* the Wi-Fi typed last did not work */
     int failures; /* of a Wi-Fi that is not proven */

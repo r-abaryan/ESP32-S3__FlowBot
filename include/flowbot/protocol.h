@@ -20,13 +20,11 @@ extern "C" {
 
 /* From the device. */
 #define FB_MSG_HELLO         "hello"
-#define FB_MSG_BUTTON        "button"
 
 /* From FlowSynt. */
 #define FB_MSG_HELLO_ACK     "hello_ack"
 #define FB_MSG_AGENT_STATE   "agent.state"
 #define FB_MSG_NOTIFICATION  "notification"
-#define FB_MSG_BUTTON_RESULT "button.result"
 #define FB_MSG_ERROR         "error"
 
 /* The owner removed the device: it forgets its key. */

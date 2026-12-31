@@ -13,6 +13,7 @@ static struct {
     const char *answer;
     int posts, opens, closes, saves;
     bool refuse_to_open;
+    bool refuse_to_send;
     char url[192], body[512], sent[256], sent_key[128], saved_key[128];
     uint32_t random;
 } net;
@@ -40,6 +41,7 @@ static bool open_ws(void *ctx, const char *url, const char *key) {
 static void close_ws(void *ctx) { (void)ctx; net.closes++; }
 static bool send_text(void *ctx, const char *text) {
     (void)ctx;
+    if (net.refuse_to_send) return false;
     snprintf(net.sent, sizeof(net.sent), "%s", text);
     return true;
 }
@@ -74,7 +76,7 @@ static const char HELLO_ACK[] = "{\"v\":1,\"type\":\"hello_ack\",\"device_id\":\
 static void go_online(fb_client_t *client, uint64_t now) {
     fb_client_restore(client, "device-1", "key-1");
     fb_client_step(client, now);
-    fb_client_opened(client);
+    fb_client_opened(client, now);
     fb_client_received(client, HELLO_ACK, now);
 }
 
@@ -266,7 +268,6 @@ static void test_messages(void) {
         "{\"v\":1,\"type\":\"agent.state\",\"state\":\"speaking\",\"text\":\"Ready\"}",
         "{\"v\":1,\"type\":\"agent.state\",\"state\":\"idle\"}",
         "{\"v\":1,\"type\":\"notification\",\"id\":\"1\",\"kind\":\"odd\",\"text\":\"x\"}",
-        "{\"v\":1,\"type\":\"button.result\",\"id\":\"x\",\"result\":\"maybe\"}",
         "{\"v\":1,\"type\":\"error\",\"code\":\"bad_message\"}",
         "{\"v\":2,\"type\":\"agent.state\",\"state\":\"idle\",\"text\":\"Ready\"}",
         "{\"type\":\"agent.state\",\"state\":\"idle\",\"text\":\"Ready\"}",
@@ -279,55 +280,65 @@ static void test_messages(void) {
     CHECK(client.unreadable == 6 && client.refused == 1, "and is counted");
 }
 
-static void answered(fb_client_t *client, const char *id, const char *result) {
-    char message[128];
-    snprintf(message, sizeof(message),
-             "{\"v\":1,\"type\":\"button.result\",\"id\":\"%s\",\"result\":\"%s\"}", id, result);
-    fb_client_received(client, message, 0);
-}
 
-static void test_button(void) {
-    static const struct { const char *result; fb_press_t press; } results[] = {
-        {"started", FB_PRESS_STARTED}, {"busy", FB_PRESS_BUSY}, {"stopped", FB_PRESS_STOPPED},
-        {"wait", FB_PRESS_WAIT}, {"limit", FB_PRESS_LIMIT}, {"no_task", FB_PRESS_NO_TASK},
-        {"failed", FB_PRESS_FAILED},
-    };
+/* A hello that cannot go out, that is never answered, or that is answered
+ * for another device: each ends the connection and tries again. */
+static void test_handshake(void) {
     fb_client_t client;
+
     start(&client);
-    CHECK(!fb_client_press(&client), "no press without a connection");
+    net.refuse_to_send = true;
+    fb_client_restore(&client, "device-1", "key-1");
+    fb_client_step(&client, 0);
+    fb_client_opened(&client, 0);
+    CHECK(!client.connection && net.closes == 1 && client.hello_sent == false,
+          "a hello that cannot go out ends the connection");
+    CHECK(client.link == FB_LINK_CONNECTING, "and says it is connecting again");
+    fb_client_step(&client, 0);
+    CHECK(net.opens == 1, "not at once");
+    net.refuse_to_send = false;
+    fb_client_step(&client, 10 + MINUTE_MS);
+    CHECK(net.opens == 2, "then it tries again");
+
+    start(&client);
+    fb_client_restore(&client, "device-1", "key-1");
+    fb_client_step(&client, 0);
+    fb_client_opened(&client, 0);
+    CHECK(client.hello_sent && client.connection, "the hello is sent");
+    fb_client_step(&client, 5000);
+    CHECK(client.connection && net.closes == 0, "5 seconds of silence is still waited for");
+    fb_client_step(&client, 10000);
+    CHECK(!client.connection && net.closes == 1, "10 seconds: it gives up and closes");
+    CHECK(client.link == FB_LINK_CONNECTING, "and is connecting again");
+    fb_client_step(&client, 10000);
+    CHECK(net.opens == 1, "not at once");
+    fb_client_step(&client, 10000 + MINUTE_MS);
+    CHECK(net.opens == 2, "then it connects again");
+    fb_client_opened(&client, 10000 + MINUTE_MS);
+    fb_client_received(&client, HELLO_ACK, 10000 + MINUTE_MS);
+    CHECK(client.link == FB_LINK_ONLINE, "and a good answer after that works");
+
+    start(&client);
+    fb_client_restore(&client, "device-1", "key-1");
+    fb_client_step(&client, 0);
+    fb_client_opened(&client, 0);
+    fb_client_received(&client, "{\"v\":1,\"type\":\"hello_ack\",\"device_id\":\"device-2\",\"name\":\"Other bot\"}", 0);
+    CHECK(!client.connection && net.closes == 1 && client.link == FB_LINK_CONNECTING,
+          "another device's hello_ack ends the connection");
+
+    start(&client);
+    fb_client_restore(&client, "device-1", "key-1");
+    fb_client_step(&client, 0);
+    fb_client_opened(&client, 0);
+    fb_client_received(&client, "{\"v\":1,\"type\":\"hello_ack\",\"name\":\"Weather bot\"}", 0);
+    CHECK(!client.connection && net.closes == 1, "a hello_ack with no device ends it too");
+
+    start(&client);
     go_online(&client, 0);
-    net.random = 0xabc;
-    CHECK(fb_client_press(&client) &&
-              strcmp(net.sent, "{\"v\":1,\"type\":\"button\",\"id\":\"00000abc-1\"}") == 0, "a press");
-    CHECK(fb_client_press(&client) && strstr(net.sent, "00000abc-2"), "each has an ID of its own");
-
-    int before = events;
-    answered(&client, "00000abc-1", "no_task");
-    answered(&client, "00000abc-20", "no_task");
-    CHECK(events == before, "an answer to another press than the last says nothing");
-    answered(&client, "00000abc-2", "no_task");
-    CHECK(events == before + 1 && last.kind == FB_CLIENT_EV_PRESS && last.press == FB_PRESS_NO_TASK, "its own does");
-    answered(&client, "00000abc-2", "busy");
-    answered(&client, "", "busy");
-    CHECK(events == before + 1, "once");
-
-    CHECK(sizeof(results) / sizeof(results[0]) == FB_PRESS_RESULTS, "every result is tested");
-    for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
-        fb_client_press(&client);
-        answered(&client, client.press, results[i].result);
-        CHECK(last.press == results[i].press, results[i].result);
-    }
-    before = events;
-    fb_client_press(&client);
-    answered(&client, client.press, "maybe");
-    CHECK(events == before, "a result it does not know says nothing");
-
-    net.random = UINT32_MAX;
-    client.presses = UINT32_MAX - 1;
-    fb_client_press(&client);
-    CHECK(strstr(net.sent, "\"ffffffff-4294967295\""), "the longest ID is sent whole");
-    fb_client_closed(&client, 0, 0, 0);
-    CHECK(!fb_client_press(&client), "nor after the connection ended");
+    int before_closes = net.closes;
+    fb_client_received(&client, HELLO_ACK, 1000);
+    CHECK(client.link == FB_LINK_ONLINE && net.closes == before_closes,
+          "its own answer again does nothing");
 }
 
 /* What a false server could send. The message is a copy of its exact size, so
@@ -337,13 +348,14 @@ static bool survives(fb_client_t *client, const char *bytes, size_t length) {
     memcpy(message, bytes, length);
     message[length] = '\0';
     last.text[0] = '\0';
-    snprintf(client->press, sizeof(client->press), "press-1"); /* always one to answer */
+    int closes = net.closes;
     fb_client_received(client, message, 0);
     free(message);
-    return strcmp(client->key, "key-1") == 0 && net.saves == 0 && net.closes == 0 &&
-           client->link == FB_LINK_ONLINE &&
+    /* A broken hello_ack ends the connection by design (and does not go
+     * online); everything else broken is ignored and touches nothing. */
+    return strcmp(client->key, "key-1") == 0 && net.saves == 0 &&
+           (client->connection || net.closes > closes) &&
            (unsigned)last.state < FB_STATE_COUNT && (unsigned)last.notice <= FB_NOTICE_FAILED &&
-           (unsigned)last.press < FB_PRESS_RESULTS &&
            memchr(last.text, '\0', sizeof(last.text)) != NULL;
 }
 
@@ -352,7 +364,6 @@ static void test_hostile_messages(void) {
         HELLO_ACK,
         "{\"v\":1,\"type\":\"agent.state\",\"state\":\"approval\",\"text\":\"Waiting for you\"}",
         "{\"v\":1,\"type\":\"notification\",\"id\":\"run-1\",\"kind\":\"finished\",\"text\":\"Fin\\u0069shed\"}",
-        "{\"v\":1,\"type\":\"button.result\",\"id\":\"press-1\",\"result\":\"started\"}",
         "{\"v\":1,\"type\":\"error\",\"code\":\"bad_message\",\"more\":[[{\"a\":-1.5e3}],null]}",
     };
     static const char signs[] = "\"\\{}[],:u0-\x01\x7f\xff";
@@ -362,6 +373,11 @@ static void test_hostile_messages(void) {
     bool good = true;
     uint32_t seed = 1;
     for (size_t m = 0; m < sizeof(messages) / sizeof(messages[0]); m++) {
+        if (!client.connection) { /* a broken hello_ack ended it, by design */
+            fb_client_step(&client, 0);
+            fb_client_opened(&client, 0);
+            fb_client_received(&client, HELLO_ACK, 0);
+        }
         size_t length = strlen(messages[m]);
         char changed[256];
         for (size_t at = 0; at < length; at++) {
@@ -384,9 +400,8 @@ static void test_hostile_messages(void) {
     CHECK(good, "no broken message ends the connection, touches the key or shows what it does not know");
 
     /* A value that is far longer than its place, plain and escaped. */
-    static const char *const types[] = {"hello_ack", "agent.state", "notification", "button.result",
-                                        "button.result\",\"id\":\"press-1", "x"};
-    static const char *const fields[] = {"name", "state", "text", "kind", "result", "id", "v", "type"};
+    static const char *const types[] = {"hello_ack", "agent.state", "notification", "x"};
+    static const char *const fields[] = {"name", "state", "text", "kind", "id", "v", "type"};
     static const char *const fillers[] = {"x", "\\n", "\\u0041"};
     good = true;
     for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)
@@ -421,6 +436,6 @@ int main(void) {
     test_the_end_of_a_connection();
     test_messages();
     test_hostile_messages();
-    test_button();
+    test_handshake();
     return finish("device_client");
 }

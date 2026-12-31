@@ -30,14 +30,22 @@ static const char *TAG = "flowbot";
 #define SCREEN_H FB_BOARD_DISPLAY_LOGICAL_H
 #define FLUSH_ROWS 40
 #define FRAME_MS 16
-/* The strip at the bottom of the screen that is the button. */
-#define BUTTON_TOP 200
 #define APP_EVENTS_MAX 8
 
 static fb_board_t s_board;
 static fb_app_t s_app;
 static fb_lvgl_view_t s_view;
 static QueueHandle_t s_app_events;
+
+/* Told by the network task that a touch is needed before the chip's key
+ * may be made. Putting FB_APP_EV_CONFIRM_KEY on this task's queue shows
+ * the asking at once; the held screen then answers the network task as
+ * FB_NET_CONFIRM_KEY (read_touch), and nothing is burned before that. */
+static void ask_confirm(void *ctx) {
+    (void)ctx;
+    fb_app_event_t event = {.kind = FB_APP_EV_CONFIRM_KEY};
+    xQueueSend(s_app_events, &event, portMAX_DELAY);
+}
 
 /* -- The display -- */
 
@@ -89,12 +97,16 @@ static void read_touch(uint64_t now_ms) {
      * be there: the next frame tells. */
     if (result != FB_HAL_OK && result != FB_HAL_ERR_NO_DATA) return;
     pressed = pressed && result == FB_HAL_OK;
-    switch (fb_app_touch(&s_app, pressed, y >= BUTTON_TOP, now_ms)) {
-    case FB_GESTURE_BUTTON:
-        fb_net_post(&(fb_net_event_t){.kind = FB_NET_BUTTON});
-        break;
+    (void)x; /* every touch means the same here; the app decides what */
+    switch (fb_app_touch(&s_app, pressed, now_ms)) {
     case FB_GESTURE_OPEN_SETUP:
         fb_net_post(&(fb_net_event_t){.kind = FB_NET_OPEN_SETUP});
+        break;
+    case FB_GESTURE_CONFIRM_KEY:
+        fb_net_post(&(fb_net_event_t){.kind = FB_NET_CONFIRM_KEY});
+        break;
+    case FB_GESTURE_FACTORY_RESET:
+        fb_net_post(&(fb_net_event_t){.kind = FB_NET_FACTORY_RESET});
         break;
     case FB_GESTURE_NONE:
         break;
@@ -135,6 +147,6 @@ void app_main(void) {
     bool display = start_display();
     if (!display) ESP_LOGE(TAG, "no memory for the display: running without it");
 
-    fb_net_start(s_app_events);
+    fb_net_start(s_app_events, ask_confirm, NULL);
     xTaskCreatePinnedToCore(display_task, "display", 8192, display ? &s_view : NULL, 5, NULL, 1);
 }

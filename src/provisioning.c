@@ -20,6 +20,21 @@ static void join(fb_wifi_t *wifi) {
     command(wifi, FB_WIFI_JOIN);
 }
 
+/* A Wi-Fi that did not work: its place is taken by the one that worked
+ * before it, and that one is joined again. Without one there is nothing
+ * to give back, and the page stays open. */
+static void give_back(fb_wifi_t *wifi) {
+    if (!wifi->trying_new || !wifi->tried_ssid[0]) return;
+    strcpy(wifi->ssid, wifi->tried_ssid);
+    strcpy(wifi->password, wifi->tried_password);
+    wifi->tried_ssid[0] = '\0';
+    wifi->tried_password[0] = '\0';
+    wifi->trying_new = false;
+    wifi->proven = true;
+    wifi->failures = 0;
+    wifi->refused = false;
+}
+
 void fb_wifi_init(fb_wifi_t *wifi, const char *ssid, const char *password) {
     memset(wifi, 0, sizeof(*wifi));
     if (!ssid || !ssid[0]) {
@@ -38,10 +53,18 @@ bool fb_wifi_submitted(fb_wifi_t *wifi, const char *ssid, const char *password) 
         strlen(password) >= sizeof(wifi->password))
         return false;
     if (ssid[0]) {
+        /* The Wi-Fi that worked is kept aside until its replacement does:
+         * a wrong new password must not lose a connection that worked. */
+        if (!wifi->trying_new && wifi->proven && wifi->ssid[0] &&
+            (strcmp(wifi->ssid, ssid) != 0 || strcmp(wifi->password, password) != 0)) {
+            strcpy(wifi->tried_ssid, wifi->ssid);
+            strcpy(wifi->tried_password, wifi->password);
+            wifi->trying_new = true;
+        }
         strcpy(wifi->ssid, ssid);
         strcpy(wifi->password, password);
         wifi->proven = false;
-    } else if (!wifi->ssid[0]) {
+    } else if (!wifi->ssid[0] || wifi->trying_new) {
         return false;
     }
     wifi->failures = 0;
@@ -56,12 +79,28 @@ void fb_wifi_up(fb_wifi_t *wifi) {
     wifi->state = FB_WIFI_CONNECTED;
     if (wifi->proven) return;
     wifi->proven = true;
+    wifi->trying_new = false;
+    wifi->tried_ssid[0] = '\0';
+    wifi->tried_password[0] = '\0';
     command(wifi, FB_WIFI_SAVE);
 }
 
 void fb_wifi_down(fb_wifi_t *wifi) {
     if (wifi->state == FB_WIFI_SETUP) return;
     if (!wifi->proven && ++wifi->failures >= TRIES_OF_NEW_WIFI) {
+        if (wifi->trying_new && wifi->tried_ssid[0]) {
+            /* The new Wi-Fi was refused: go back to the one that worked,
+             * behind the page, and say so there. The page then closes
+             * unused, and the old Wi-Fi is joined. */
+            wifi->refused = true;
+            fb_wifi_open_setup(wifi);
+            give_back(wifi);
+            /* The page was closing; open it again, so it can say why and
+             * be left correctly. */
+            wifi->state = FB_WIFI_SETUP;
+            command(wifi, FB_WIFI_OPEN_SETUP);
+            return;
+        }
         wifi->refused = true;
         fb_wifi_open_setup(wifi);
         return;
@@ -77,6 +116,9 @@ void fb_wifi_open_setup(fb_wifi_t *wifi) {
 }
 
 void fb_wifi_leave_setup(fb_wifi_t *wifi) {
+    /* Left half-tried, behind a refusal: the Wi-Fi that worked comes back
+     * too, not only its page closing. */
+    if (wifi->trying_new) give_back(wifi);
     if (wifi->state != FB_WIFI_SETUP || !wifi->proven) return;
     command(wifi, FB_WIFI_CLOSE_SETUP);
     join(wifi);

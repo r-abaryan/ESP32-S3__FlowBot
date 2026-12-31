@@ -38,6 +38,11 @@ static const char *TAG = "net";
 
 static QueueHandle_t s_events;
 static QueueHandle_t s_app_events;
+static bool (*s_confirm_key)(void *ctx);
+static void *s_confirm_ctx;
+static bool s_waiting_key;   /* a touch is being waited for */
+static bool s_key_agreed;    /* and it came */
+static uint64_t s_key_wait_ms; /* when the wait began */
 static fb_client_t s_client;
 static fb_wifi_t s_wifi;
 static uint64_t s_wifi_since_ms; /* when joining, or the page, began */
@@ -58,6 +63,14 @@ static void tell_client(void *ctx, const fb_client_event_t *event) {
     app_event.kind = FB_APP_EV_CLIENT;
     app_event.client = *event;
     xQueueSend(s_app_events, &app_event, portMAX_DELAY);
+}
+
+/* The current link, told again: after a wait that ended without agreement
+ * the screen must not still say that a confirmation is coming. */
+static void tell_link_now(void) {
+    fb_client_event_t event = {.kind = FB_CLIENT_EV_LINK, .link = s_client.link,
+                               .unpaired = FB_UNPAIRED_NEW};
+    tell_client(NULL, &event);
 }
 
 static void tell_wifi(void) {
@@ -93,11 +106,31 @@ static bool save_key(void *ctx, const char *device_id, const char *key) {
     return s_key_saved;
 }
 
-/* The owner has just agreed to the key, on the page. */
-static bool storage_ready(void) {
-    if (s_storage == FB_STORAGE_NEW)
-        s_storage = fb_storage_make_key() ? FB_STORAGE_READY : FB_STORAGE_FAILED;
-    return s_storage == FB_STORAGE_READY;
+/* The owner has agreed to the key on the page. The board now asks for a
+ * touch of its own, and this task waits for it in its loop: nothing is
+ * burned before the touch, or if it never comes. */
+#if FB_STORAGE_SECURED
+static void ask_for_the_key(void) {
+    /* The secured path only: in the standard build there is no key to
+     * make, and this is never entered (page_sent asks first). */
+    s_waiting_key = true;
+    s_key_agreed = false;
+    s_key_wait_ms = now_ms();
+    /* The callback puts the asking on the screen (main.c); the held
+     * screen answers back here as FB_NET_CONFIRM_KEY. */
+    if (s_confirm_key) s_confirm_key(s_confirm_ctx);
+}
+#endif
+
+static void settle_the_key(void) {
+    if (s_storage != FB_STORAGE_NEW) return;
+    if (!s_key_agreed) {
+        /* Cancelled: nothing was burned and nothing was saved. Stay
+         * NEW so the page can be sent again; reopening it is left to
+         * key_settled's caller path below. */
+        return;
+    }
+    s_storage = fb_storage_make_key() ? FB_STORAGE_READY : FB_STORAGE_FAILED;
 }
 
 /* -- Wi-Fi -- */
@@ -192,9 +225,42 @@ static void stop_unsafe(void) {
 }
 
 static void page_sent(const fb_net_event_t *event) {
+#if FB_STORAGE_SECURED
+    if (s_storage == FB_STORAGE_NEW) {
+        /* Not saved yet, and may never be: a page sent before the key
+         * exists is answered on the board first. The Wi-Fi and the code
+         * are kept for that answer (settle_the_key), and nothing is
+         * joined or paired before it. */
+        ask_for_the_key();
+        if (!fb_wifi_submitted(&s_wifi, event->page.ssid, event->page.password)) return;
+        if (event->page.code[0]) fb_client_use_code(&s_client, event->page.code);
+        return;
+    }
+#endif
     if (!fb_wifi_submitted(&s_wifi, event->page.ssid, event->page.password)) return;
-    if (!storage_ready()) stop_unsafe();
+    if (s_storage == FB_STORAGE_FAILED) stop_unsafe();
     if (event->page.code[0]) fb_client_use_code(&s_client, event->page.code);
+}
+
+static void key_settled(void) {
+    if (s_storage == FB_STORAGE_FAILED) {
+        stop_unsafe();
+        return;
+    }
+    if (s_storage == FB_STORAGE_NEW) {
+        /* The hold never came: nothing was burned or saved, and the
+         * page is still open. Clear the asking on the screen and say
+         * the link state again; the owner may send the page again. */
+        fb_app_event_t cancel = {.kind = FB_APP_EV_CANCEL_CONFIRM};
+        xQueueSend(s_app_events, &cancel, portMAX_DELAY);
+        tell_link_now();
+        return;
+    }
+    /* The code from the page was not used while the touch was waited
+     * for; it is used now, and the Wi-Fi it came with is joined. */
+    follow_wifi();
+    if (s_client.code[0]) fb_client_step(&s_client, now_ms());
+    else tell_link_now();
 }
 
 static void handle(fb_net_event_t *event) {
@@ -211,7 +277,7 @@ static void handle(fb_net_event_t *event) {
         page_sent(event);
         break;
     case FB_NET_WS_OPENED:
-        if (!ended) fb_client_opened(&s_client);
+        if (!ended) fb_client_opened(&s_client, now_ms());
         break;
     case FB_NET_WS_TEXT:
         if (!ended) fb_client_received(&s_client, event->text, now_ms());
@@ -222,11 +288,26 @@ static void handle(fb_net_event_t *event) {
         fb_transport_close(NULL);
         fb_client_closed(&s_client, event->http_status, event->close_code, now_ms());
         break;
-    case FB_NET_BUTTON:
-        if (!fb_client_press(&s_client)) {
-            static const fb_app_event_t failed = {.kind = FB_APP_EV_PRESS_FAILED};
-            xQueueSend(s_app_events, &failed, portMAX_DELAY);
+    case FB_NET_CONFIRM_KEY:
+#if FB_STORAGE_SECURED
+        /* Only a hold asked for counts: a late one must not approve a
+         * later request, so it is ignored unless we are waiting. */
+        if (s_waiting_key) s_key_agreed = true;
+#endif
+        break;
+    case FB_NET_FACTORY_RESET:
+        /* Forget what this board saved, then start again into setup.
+         * The standard build's plain NVS and the secured build's
+         * encrypted NVS are both cleared here, and only here. */
+        end_connection();
+        fb_portal_stop();
+        if (!fb_storage_clear_all()) {
+            ESP_LOGE(TAG, "factory reset could not clear the saved values");
+            tell_saving(FB_SAVING_FAILED);
+            break;
         }
+        ESP_LOGI(TAG, "factory reset: saved values cleared, restarting");
+        esp_restart();
         break;
     case FB_NET_OPEN_SETUP:
         fb_wifi_open_setup(&s_wifi);
@@ -235,6 +316,13 @@ static void handle(fb_net_event_t *event) {
 }
 
 static void watch_the_clock(void) {
+    if (s_waiting_key) {
+        if (!s_key_agreed && now_ms() - s_key_wait_ms < FB_NET_KEY_WAIT_MS) return;
+        s_waiting_key = false;
+        settle_the_key();
+        key_settled();
+        return;
+    }
     uint64_t waited = now_ms() - s_wifi_since_ms;
     if (s_wifi.state == FB_WIFI_CONNECTING && waited >= JOIN_TIMEOUT_MS)
         fb_wifi_down(&s_wifi);
@@ -243,6 +331,14 @@ static void watch_the_clock(void) {
         fb_wifi_leave_setup(&s_wifi);
     if (s_wifi.state != FB_WIFI_CONNECTED) return;
     fb_client_step(&s_client, now_ms());
+    /* A disconnect that could not be given to this task is ended here,
+     * with the backoff fb_client_closed() would have given it. While the
+     * queue is full this keeps being true; the close above is what makes
+     * it this connection's last word, so it is not repeated. */
+    if (fb_transport_lost() && s_client.connection) {
+        end_connection();
+        ESP_LOGW(TAG, "a lost disconnect was made good here");
+    }
     if (s_client.link == FB_LINK_UNPAIRED) fb_wifi_open_setup(&s_wifi);
 }
 
@@ -264,8 +360,11 @@ static uint32_t random_number(void *ctx) {
     return esp_random();
 }
 
-void fb_net_start(QueueHandle_t app_events) {
+void fb_net_start(QueueHandle_t app_events,
+                  bool (*confirm_key)(void *ctx), void *confirm_ctx) {
     s_app_events = app_events;
+    s_confirm_key = confirm_key;
+    s_confirm_ctx = confirm_ctx;
     s_events = xQueueCreate(EVENTS_MAX, sizeof(fb_net_event_t));
     ESP_ERROR_CHECK(s_events ? ESP_OK : ESP_ERR_NO_MEM);
     s_storage = fb_storage_open();

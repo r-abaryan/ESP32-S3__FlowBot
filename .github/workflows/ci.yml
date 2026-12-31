@@ -54,39 +54,52 @@ jobs:
   firmware:
     # Real ESP32-S3 compilation (pinned ESP-IDF). Compiling != running on
     # hardware: no physical board is involved in CI. See docs/BOARD.md.
+    # Two artifacts, kept apart on purpose: firmware-standard (plain NVS,
+    # no eFuse programming in the binary) and firmware-secured
+    # (FB_STORAGE_SECURED=1, HMAC-backed encrypted NVS).
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            secured: ""
+            out: firmware-standard
+          - variant: secured
+            secured: "1"
+            out: firmware-secured
+    name: firmware-${{ matrix.variant }}
     container: espressif/idf:v5.3.2
     steps:
       - uses: actions/checkout@v4
-      - name: Build firmware (esp32s3)
+      - name: Build firmware (esp32s3, ${{ matrix.variant }})
         shell: bash
+        env:
+          FB_STORAGE_SECURED: ${{ matrix.secured }}
         run: |
           . "$IDF_PATH/export.sh"
           cd firmware
           idf.py set-target esp32s3
-          idf.py build
-          # Pinned-component lockfile: commit it so every build resolves
-          # identical LVGL/WebSocket versions (see idf_component.yml).
+          if [ -n "$FB_STORAGE_SECURED" ]; then
+            cat sdkconfig.secured.defaults >> sdkconfig.defaults
+          fi
+          idf.py -DFB_STORAGE_SECURED=${FB_STORAGE_SECURED} build
           cp dependencies.lock ../dependencies.lock || true
-          # Flash bundle: app + bootloader + partition table + args.
-          mkdir -p ../flash-bundle
-          cp build/*.bin build/flash_args ../flash-bundle/
-          cp build/bootloader/*.bin ../flash-bundle/bootloader.bin 2>/dev/null || true
-          mkdir -p ../flash-bundle/partition_table ../flash-bundle/bootloader
-          cp build/bootloader/bootloader.bin ../flash-bundle/partition_table/../bootloader/bootloader.bin 2>/dev/null || true
-          cp build/partition_table/partition-table.bin ../flash-bundle/partition_table/partition-table.bin
-          cp build/bootloader/bootloader.bin ../flash-bundle/bootloader/bootloader.bin
-          # Their licences ask that the texts go wherever the binary goes.
-          mkdir -p ../flash-bundle/licenses
-          cp ../LICENSE ../THIRD_PARTY_NOTICES.md ../flash-bundle/licenses/
-          cp "$IDF_PATH/LICENSE" ../flash-bundle/licenses/ESP-IDF.txt
-          cp "$IDF_PATH/docs/en/COPYRIGHT.rst" ../flash-bundle/licenses/ESP-IDF-COPYRIGHT.rst
-          cp managed_components/espressif__esp_websocket_client/LICENSE ../flash-bundle/licenses/esp_websocket_client.txt
-          cp managed_components/lvgl__lvgl/LICENCE.txt ../flash-bundle/licenses/LVGL.txt
-          cat > ../flash-bundle/FLASHING.md <<'EOF2'
-          # FlowBot firmware flash bundle (ESP32-S3, 16 MB)
+          mkdir -p ../flash-bundle-${{ matrix.variant }}
+          cp build/*.bin build/flash_args ../flash-bundle-${{ matrix.variant }}/
+          mkdir -p ../flash-bundle-${{ matrix.variant }}/partition_table ../flash-bundle-${{ matrix.variant }}/bootloader ../flash-bundle-${{ matrix.variant }}/licenses
+          cp build/bootloader/bootloader.bin ../flash-bundle-${{ matrix.variant }}/bootloader/bootloader.bin
+          cp build/partition_table/partition-table.bin ../flash-bundle-${{ matrix.variant }}/partition_table/partition-table.bin
+          cp ../LICENSE ../THIRD_PARTY_NOTICES.md ../flash-bundle-${{ matrix.variant }}/licenses/
+          cp "$IDF_PATH/LICENSE" ../flash-bundle-${{ matrix.variant }}/licenses/ESP-IDF.txt
+          cp "$IDF_PATH/docs/en/COPYRIGHT.rst" ../flash-bundle-${{ matrix.variant }}/licenses/ESP-IDF-COPYRIGHT.rst
+          cp managed_components/espressif__esp_websocket_client/LICENSE ../flash-bundle-${{ matrix.variant }}/licenses/esp_websocket_client.txt
+          cp managed_components/lvgl__lvgl/LICENCE.txt ../flash-bundle-${{ matrix.variant }}/licenses/LVGL.txt
+          APP=$(python3 -c "import glob,sys; print(glob.glob('build/*.bin')[0])" 2>/dev/null || true)
+          cat > ../flash-bundle-${{ matrix.variant }}/FLASHING.md <<'EOF2'
+          # FlowBot firmware flash bundle (ESP32-S3, 16 MB) - ${{ matrix.variant }} build
           Requires esptool: `pip install esptool`
-          1. Bundle contains: flowbot_firmware.bin (app), bootloader/bootloader.bin, partition_table/partition-table.bin, ota_data_initial.bin, flash_args
+          1. Bundle contains: the app .bin, bootloader/bootloader.bin, partition_table/partition-table.bin, ota_data_initial.bin, flash_args
           2. Erase (optional, first flash): `esptool.py --chip esp32s3 erase_flash`
           3. Flash using flash_args in this bundle, e.g.:
              `esptool.py --chip esp32s3 write_flash @flash_args`
@@ -96,13 +109,56 @@ jobs:
              on the device display). See docs/FIRST-BOOT-HARDWARE-VALIDATION.md.
           WARNING: not yet verified on physical hardware.
           EOF2
+          if [ "${{ matrix.variant }}" = "standard" ]; then
+            # The standard build must be incapable of programming an eFuse:
+            # no eFuse-writing symbol may reach the app binary.
+            if nm build/flowbot_firmware.elf 2>/dev/null | grep -E "esp_efuse_write_key|esp_efuse_write_keys|esp_efuse_write_block|esp_efuse_write_field|esp_efuse_batch_write|efuse_write" >/dev/null; then
+              echo "standard build contains eFuse programming: refusing"
+              exit 1
+            fi
+            echo "standard build: no eFuse programming symbols found"
+          fi
       - uses: actions/upload-artifact@v7
         with:
-          name: firmware-esp32s3
+          name: ${{ matrix.out }}
           path: |
             firmware/build/*.bin
             firmware/build/*.elf
             firmware/build/flash_args
-            flash-bundle
+            flash-bundle-${{ matrix.variant }}
             dependencies.lock
           if-no-files-found: error
+
+  storage-qemu:
+    # tests/storage_on_chip on Espressif QEMU, both storage builds.
+    # Emulated chip: proves the storage logic, not a real board's
+    # eFuse read protection. See docs/ARCHITECTURE.md.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            secured: ""
+          - variant: secured
+            secured: "1"
+    name: storage-qemu-${{ matrix.variant }}
+    container: espressif/idf:v5.3.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: QEMU (storage, ${{ matrix.variant }})
+        shell: bash
+        env:
+          FB_STORAGE_SECURED: ${{ matrix.secured }}
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/storage_on_chip
+          idf.py set-target esp32s3
+          idf.py -DFB_STORAGE_SECURED=${FB_STORAGE_SECURED} build
+          cd ../..
+          QEMU_TGZ=$(mktemp -d)/qemu.tar.xz
+          curl -sSfL "https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20261109/qemu-xtensa-softmmu-esp_develop_9.2.2_20261109-x86_64-linux-gnu.tar.xz" -o "$QEMU_TGZ"
+          mkdir -p /tmp/qemu && tar -xJf "$QEMU_TGZ" -C /tmp/qemu
+          QEMU_BIN=$(find /tmp/qemu -name qemu-system-xtensa -type f | head -1)
+          test -n "$QEMU_BIN"
+          FB_STORAGE_SECURED=${FB_STORAGE_SECURED} python3 tests/test_storage_on_chip.py tests/storage_on_chip/build "$QEMU_BIN"

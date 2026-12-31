@@ -16,11 +16,11 @@
 
 ## 3. FlowSynt: pair and connect
 - [x] The messages, agreed with FlowSynt (`docs/API.md`, `schemas/`), and a stand-in for it
-- [x] Pairing, the connection, the state on the face, notices and the button, tested on a computer with `flowbot_device`
+- [x] Pairing, the connection, the state on the face and notices, tested on a computer with `flowbot_device`
 - [x] The same in the firmware: compiled only
 - [x] `flowbot_device` with the real FlowSynt
 - [ ] The board with the real FlowSynt
-- [ ] FlowSynt sends notices and has a task for the button
+- [x] FlowSynt sends notices (the button was dropped by FlowSynt and removed here)
 
 ## 4. Voice — later
 - [x] Push-to-talk simulation (hold button/Space → listening), speaking mouth from audio level + built-in cadence
@@ -29,7 +29,7 @@
 
 ## 5. Security & reliability
 - [x] One key per device, sent only over TLS, forgotten when the owner removes the device
-- [x] What the board saves is encrypted with a key inside its chip, tested on an emulated chip
+- [x] Two storage builds, tested on an emulated chip in CI: standard (plain NVS, default, no eFuse programming) and secured (encrypted with a key inside the chip, opt-in, needs page consent **and** a 3-second hold)
 - [ ] Decide about Secure Boot and flash encryption, before anyone else gets a device. They also stop programs of someone else, and neither can be undone
 - [x] Trying again with growing, partly random waits
 - [ ] Updates over the air (the flash has room for two versions)

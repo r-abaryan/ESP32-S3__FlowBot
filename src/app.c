@@ -37,12 +37,15 @@ static fb_state_t show_setup(fb_app_t *app) {
     snprintf(app->caption, sizeof(app->caption),
              "Join Wi-Fi %s\nPassword %s\nThen open 192.168.4.1",
              app->setup_ssid, app->setup_password);
-    if (app->wifi_refused)
+    if (app->wifi_refused) {
         app->detail = "That Wi-Fi name or password did not work.";
-    else if (app->link == FB_LINK_UNPAIRED)
+        return FB_STATE_ERROR;
+    }
+    if (app->link == FB_LINK_UNPAIRED) {
         app->detail = unpaired_text(app->unpaired);
-    else
-        app->detail = "";
+        return app->unpaired == FB_UNPAIRED_NEW ? FB_STATE_IDLE : FB_STATE_ERROR;
+    }
+    app->detail = "";
     return FB_STATE_IDLE;
 }
 
@@ -50,6 +53,15 @@ static fb_state_t show_waiting(fb_app_t *app, const char *text) {
     copy_text(app->caption, sizeof(app->caption), text);
     app->detail = "Hold the screen to change the Wi-Fi.";
     return FB_STATE_IDLE;
+}
+
+/* Shown while the owner's touch on the board itself is needed before its
+ * storage key may be made. The web page asked for consent first. */
+static fb_state_t show_confirm(fb_app_t *app) {
+    copy_text(app->caption, sizeof(app->caption),
+              "Hold the screen for 3 seconds to let this board make its key");
+    app->detail = "It encrypts what this board saves, and stays in the chip for good.";
+    return FB_STATE_APPROVAL;
 }
 
 static fb_state_t show_flowbot(fb_app_t *app) {
@@ -67,6 +79,7 @@ static fb_state_t show_flowbot(fb_app_t *app) {
 /* The face for how things are, with its text. */
 static fb_state_t show(fb_app_t *app) {
     if (app->saving == FB_SAVING_UNSAFE) return show_unsafe(app);
+    if (app->confirm_key) return show_confirm(app);
     if (app->wifi == FB_WIFI_SETUP) return show_setup(app);
     if (app->wifi == FB_WIFI_CONNECTING)
         return show_waiting(app, "Connecting to Wi-Fi");
@@ -97,22 +110,6 @@ static fb_state_t notice_face(fb_notice_t kind) {
     }
 }
 
-static void handle_press(fb_app_t *app, fb_press_t press) {
-    switch (press) {
-    case FB_PRESS_STARTED: return; /* the FlowBot's state says it */
-    case FB_PRESS_BUSY:
-        /* "Waiting for you" and "Paused" say more than this would. */
-        if (app->state == FB_STATE_THINKING) notice(app, app->state, "Already working");
-        return;
-    case FB_PRESS_STOPPED: notice(app, FB_STATE_IDLE, "This FlowBot is stopped"); return;
-    case FB_PRESS_WAIT: notice(app, FB_STATE_IDLE, "Just started. Try again soon"); return;
-    case FB_PRESS_LIMIT: notice(app, FB_STATE_IDLE, "Today's limit is reached"); return;
-    case FB_PRESS_NO_TASK: notice(app, FB_STATE_IDLE, "This button has no task yet"); return;
-    case FB_PRESS_FAILED: notice(app, FB_STATE_ERROR, "Could not start. Press again."); return;
-    case FB_PRESS_RESULTS: return;
-    }
-}
-
 static void handle_client(fb_app_t *app, const fb_client_event_t *event) {
     switch (event->kind) {
     case FB_CLIENT_EV_LINK:
@@ -130,9 +127,6 @@ static void handle_client(fb_app_t *app, const fb_client_event_t *event) {
         return;
     case FB_CLIENT_EV_NOTICE:
         notice(app, notice_face(event->notice), event->text);
-        return;
-    case FB_CLIENT_EV_PRESS:
-        handle_press(app, event->press);
         return;
     }
 }
@@ -153,11 +147,17 @@ void fb_app_handle(fb_app_t *app, const fb_app_event_t *event) {
     case FB_APP_EV_WIFI:
         handle_wifi(app, event);
         break;
-    case FB_APP_EV_PRESS_FAILED:
-        notice(app, FB_STATE_IDLE, "Not sent. Press again.");
-        break;
     case FB_APP_EV_SAVING:
         app->saving = event->saving;
+        break;
+    case FB_APP_EV_CANCEL_CONFIRM:
+        app->confirm_key = false;
+        app->touched = false;
+        break;
+    case FB_APP_EV_CONFIRM_KEY:
+        app->confirm_key = true;
+        app->touched = false;
+        app->held = false;
         break;
     }
     refresh(app);
@@ -165,29 +165,49 @@ void fb_app_handle(fb_app_t *app, const fb_app_event_t *event) {
 
 /* -- Touch -- */
 
-fb_gesture_t fb_app_touch(fb_app_t *app, bool pressed, bool on_button,
-                        uint64_t now_ms) {
+fb_gesture_t fb_app_touch(fb_app_t *app, bool pressed, uint64_t now_ms) {
     if (app->saving == FB_SAVING_UNSAFE) return FB_GESTURE_NONE;
+    if (app->confirm_key) {
+        if (pressed) {
+            if (!app->touched) {
+                app->touched = true;
+                app->touched_since_ms = now_ms;
+            }
+            if (now_ms - app->touched_since_ms >= FB_APP_KEY_CONFIRM_MS) {
+                app->confirm_key = false;
+                app->touched = false;
+                app->held = false;
+                refresh(app);
+                return FB_GESTURE_CONFIRM_KEY;
+            }
+        } else {
+            app->touched = false;
+        }
+        return FB_GESTURE_NONE;
+    }
     if (pressed && !app->touched) {
         app->touched = true;
         app->held = false;
-        app->on_button = on_button;
+        app->reset_done = false;
         app->touched_since_ms = now_ms;
         app->noticed = false;
         refresh(app);
         return FB_GESTURE_NONE;
     }
     if (pressed) {
-        if (app->held || now_ms - app->touched_since_ms < FB_APP_HOLD_MS)
+        uint64_t held_for = now_ms - app->touched_since_ms;
+        if (!app->reset_done && held_for >= FB_APP_FACTORY_RESET_MS) {
+            app->reset_done = true;
+            return FB_GESTURE_FACTORY_RESET;
+        }
+        if (app->held || held_for < FB_APP_HOLD_MS)
             return FB_GESTURE_NONE;
         app->held = true;
         return FB_GESTURE_OPEN_SETUP;
     }
     if (!app->touched) return FB_GESTURE_NONE;
     app->touched = false;
-    /* The button acts when the finger lifts, so holding it is no press. */
-    bool ready = app->wifi == FB_WIFI_CONNECTED && app->link == FB_LINK_ONLINE;
-    return app->on_button && !app->held && ready ? FB_GESTURE_BUTTON : FB_GESTURE_NONE;
+    return FB_GESTURE_NONE;
 }
 
 /* -- The rest -- */
