@@ -166,5 +166,14 @@ jobs:
             "- **flowbot-update.bin**: later, at address \`0x20000\`. Your Wi-Fi and pairing stay" "" \
             "What was tested and what was not: [STATUS.md]($PAGE/STATUS.md)" > ../notes.md
           case "$TAG" in *-*) FINAL=--prerelease ;; *) FINAL= ;; esac
-          gh release create "$TAG" --verify-tag $FINAL --title "FlowBot ${TAG#v}" --notes-file ../notes.md \
-            flowbot-install.bin flowbot-update.bin SHA256SUMS.txt licenses.zip
+          # Create the release when none exists yet; if the owner already made
+          # it (for example to write its own notes), just attach the files to
+          # it. Either way a tagged build ends with a complete release, and
+          # re-running this job never fails just because the release is there.
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GH_REPO" --clobber \
+              flowbot-install.bin flowbot-update.bin SHA256SUMS.txt licenses.zip INSTALL.md
+          else
+            gh release create "$TAG" --verify-tag $FINAL --title "FlowBot ${TAG#v}" --notes-file ../notes.md \
+              flowbot-install.bin flowbot-update.bin SHA256SUMS.txt licenses.zip INSTALL.md
+          fi
