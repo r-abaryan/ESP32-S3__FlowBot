@@ -1,4 +1,4 @@
-# ✅ Status
+# Status
 
 > **Short version:** the device pairs, connects to FlowSynt, and shows what the
 > FlowBot is doing on its face. This was seen working on the real board on
@@ -6,7 +6,7 @@
 > separate: what was run on a computer, what was seen on the board, and what
 > is still to try.
 
-## 🚀 What works today
+## What works today
 
 - **Setup on the device itself** — choose the Wi-Fi and type the pairing code
   on the touchscreen (boards with a very small screen use the phone page).
@@ -19,7 +19,7 @@
 - **Nothing permanent is done to the chip** — no eFuse is ever programmed, and
   every build is checked to make sure none of those functions slipped in.
 
-## 🔍 How it was checked
+## How it was checked
 
 ### On a computer — by running it
 
@@ -38,15 +38,15 @@
 
 From its log:
 
-- ✅ Starts cleanly: 8 MB octal PSRAM found, touch and audio chips answer.
-- ✅ The face shows and moves smoothly, at about 19 pictures a second.
-- ✅ It finds the Wi-Fi networks in reach.
+- Starts cleanly: 8 MB octal PSRAM found, touch and audio chips answer.
+- The face shows and moves smoothly, at about 19 pictures a second.
+- It finds the Wi-Fi networks in reach.
 
 Seen by the owner, with the real FlowSynt:
 
-- ✅ Set up entirely on its own screen: touch, Wi-Fi, pairing code, pairing
+- Set up entirely on its own screen: touch, Wi-Fi, pairing code, pairing
   over TLS.
-- ✅ Connects well and keeps the working, waiting and finished faces clear.
+- Connects well and keeps the working, waiting and finished faces clear.
 
 ### By compiling only
 
@@ -55,7 +55,7 @@ Seen by the owner, with the real FlowSynt:
   is on while it is open, and the page checks the address too), and the
   handling for when an event does not fit in the queue.
 
-## 👀 Still to try on the board
+## Still to try on the board
 
 A short list — see `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`:
 
@@ -65,7 +65,7 @@ A short list — see `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`:
 - ⬜ Removing the device at FlowSynt while it is on and while it is off.
 - ⬜ The phone setup page (for boards with a very small screen).
 
-## ⚠️ Known limits
+## Known limits
 
 - **Credentials are stored unencrypted for now** — the Wi-Fi password and the
   device key can be read from a copy of the flash by whoever holds the board.

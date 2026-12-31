@@ -49,8 +49,8 @@ The device needs two things from you: your Wi-Fi, which it joins to reach the in
 **On the device's screen:**
 
 1. Tap your Wi-Fi in the list.
-2. Type its password and tap ✓.
-3. Type the code and tap ✓.
+2. Type its password and tap the check button.
+3. Type the code and tap the check button.
 
 **Or with a phone**, which is easier for a long password, and the only way on boards with a very small screen:
 
