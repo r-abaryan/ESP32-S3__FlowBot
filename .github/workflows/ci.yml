@@ -66,6 +66,8 @@ jobs:
           trap 'sleep 1; grep -E "error:|undefined reference|FAILED|Error" "$LOG" | head -8 | sed "s/^/::error::/"' ERR
           LOG=$(mktemp)
           exec > >(tee "$LOG") 2>&1
+          # A release says its own number to FlowSynt.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export FB_FIRMWARE_VERSION="${GITHUB_REF_NAME#v}"; fi
           cd firmware
           idf.py set-target esp32s3
           idf.py build
@@ -83,42 +85,24 @@ jobs:
           # Pinned-component lockfile: commit it so every build resolves
           # identical LVGL/WebSocket versions (see idf_component.yml).
           cp dependencies.lock ../dependencies.lock || true
-          # Flash bundle: app + bootloader + partition table + args.
-          mkdir -p ../flash-bundle
-          cp build/*.bin build/flash_args ../flash-bundle/
-          cp build/bootloader/*.bin ../flash-bundle/bootloader.bin 2>/dev/null || true
-          mkdir -p ../flash-bundle/partition_table ../flash-bundle/bootloader
-          cp build/bootloader/bootloader.bin ../flash-bundle/partition_table/../bootloader/bootloader.bin 2>/dev/null || true
-          cp build/partition_table/partition-table.bin ../flash-bundle/partition_table/partition-table.bin
-          cp build/bootloader/bootloader.bin ../flash-bundle/bootloader/bootloader.bin
-          # Their licences ask that the texts go wherever the binary goes.
+          # What people install (docs/INSTALL.md): everything in one file for
+          # the first time, and the app alone, which keeps what is saved.
           mkdir -p ../flash-bundle/licenses
+          (cd build && python -m esptool --chip esp32s3 merge_bin -o ../../flash-bundle/flowbot-install.bin @flash_args)
+          cp build/flowbot_firmware.bin ../flash-bundle/flowbot-update.bin
+          (cd ../flash-bundle && sha256sum *.bin > SHA256SUMS.txt)
+          # Their licences ask that the texts go wherever the binary goes.
           cp ../LICENSE ../THIRD_PARTY_NOTICES.md ../flash-bundle/licenses/
           cp "$IDF_PATH/LICENSE" ../flash-bundle/licenses/ESP-IDF.txt
           cp "$IDF_PATH/docs/en/COPYRIGHT.rst" ../flash-bundle/licenses/ESP-IDF-COPYRIGHT.rst
           cp managed_components/espressif__esp_websocket_client/LICENSE ../flash-bundle/licenses/esp_websocket_client.txt
           cp managed_components/lvgl__lvgl/LICENCE.txt ../flash-bundle/licenses/LVGL.txt
-          cat > ../flash-bundle/FLASHING.md <<'EOF2'
-          # FlowBot firmware flash bundle (ESP32-S3, 16 MB)
-          Requires esptool: `pip install esptool`
-          1. Bundle contains: flowbot_firmware.bin (app), bootloader/bootloader.bin, partition_table/partition-table.bin, ota_data_initial.bin, flash_args
-          2. FIRST save the program that is on the board: docs/FIRST-BOOT-HARDWARE-VALIDATION.md.
-             Then erase, the first time only: `esptool.py --chip esp32s3 erase_flash`
-          3. Flash using flash_args in this bundle, e.g.:
-             `esptool.py --chip esp32s3 write_flash @flash_args`
-             (addresses: bootloader 0x0, partitions 0x8000, app 0x20000)
-          4. Open serial monitor at 115200 baud; first boot with no Wi-Fi
-             credentials opens the FlowBot-XXXX setup AP (password shown
-             on the device display). See docs/FIRST-BOOT-HARDWARE-VALIDATION.md.
-          WARNING: not yet verified on physical hardware.
-          EOF2
+          cp ../docs/INSTALL.md ../flash-bundle/
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-esp32s3
           path: |
-            firmware/build/*.bin
-            firmware/build/*.elf
-            firmware/build/flash_args
+            firmware/build/flowbot_firmware.elf
             flash-bundle
             dependencies.lock
           if-no-files-found: error
@@ -143,3 +127,32 @@ jobs:
           QEMU=$(command -v qemu-system-xtensa || find "${IDF_TOOLS_PATH:-$HOME/.espressif}" -name qemu-system-xtensa -type f | head -1)
           "$QEMU" --version
           python3 tests/test_storage_on_chip.py tests/storage_on_chip/build "$QEMU"
+
+  release:
+    # A pushed tag such as v0.2.0-beta.1 becomes a release, once all the jobs
+    # above have passed. A "-" in it marks a version that is not final.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-test, sanitizers, firmware, storage-qemu]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name firmware-esp32s3
+          cd flash-bundle
+          zip -qr licenses.zip licenses
+          PAGE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG"
+          printf '%s\n' \
+            "For the LCDWIKI ES3C28P board. [How to install it]($PAGE/docs/INSTALL.md)" "" \
+            "- **flowbot-install.bin**: the first time, at address \`0x0\`" \
+            "- **flowbot-update.bin**: later, at address \`0x20000\`. Your Wi-Fi and pairing stay" "" \
+            "What was tested and what was not: [STATUS.md]($PAGE/STATUS.md)" > ../notes.md
+          case "$TAG" in *-*) FINAL=--prerelease ;; *) FINAL= ;; esac
+          gh release create "$TAG" --verify-tag $FINAL --title "FlowBot ${TAG#v}" --notes-file ../notes.md \
+            flowbot-install.bin flowbot-update.bin SHA256SUMS.txt licenses.zip

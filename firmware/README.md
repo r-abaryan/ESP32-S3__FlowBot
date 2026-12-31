@@ -1,6 +1,6 @@
 # Firmware (ESP32-S3)
 
-**Compiled with ESP-IDF v5.3.2. Never run on a board.** What was and was not checked: `../STATUS.md`. First start: `../docs/FIRST-BOOT-HARDWARE-VALIDATION.md`.
+**Compiled with ESP-IDF v5.3.2. Never run on a board.** What was and was not checked: `../STATUS.md`. Install it: `../docs/INSTALL.md`. Test it on a board: `../docs/FIRST-BOOT-HARDWARE-VALIDATION.md`.
 
 ## Target board
 Provisional LCDWIKI ES3C28P (ESP32-S3 N16R8, 16MB flash/8MB PSRAM, 320x240 landscape default). Vendor-documented ILI9341V/FT6336G/ES8311(+SC8002B amp, per vendor schematic) + GPIO table: `../include/flowbot/board_es3c28p.h` / `../docs/BOARD.md` — documented-not-verified until the physical unit confirms them (`../docs/HARDWARE-BRINGUP.md`).
