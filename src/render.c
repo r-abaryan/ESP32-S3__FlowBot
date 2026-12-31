@@ -187,9 +187,9 @@ void fb_render_face(fb_framebuffer_t *fb, const fb_face_params_t *p,
     if (w_pill + w_arc + w_x < 0.01f) w_pill = 1.0f; /* legacy/default face */
 
     for (int side = 0; side < 2; side++) {
-        float ex = cx + (side == 0 ? -gap : gap) + p->gaze_x * min_dim * 0.018f;
+        float ex = cx + (side == 0 ? -gap : gap) + clampf(p->gaze_x, -1.0f, 1.0f) * min_dim * FB_GAZE_X;
         float ey = eye_y + (side == 0 ? -tilt : tilt) * min_dim * 0.02f
-                   + p->gaze_y * min_dim * 0.012f;
+                   + clampf(p->gaze_y, -1.0f, 1.0f) * min_dim * FB_GAZE_Y;
 
         if (w_pill > 0.01f) {
             float rx = min_dim * 0.062f * eye_size;

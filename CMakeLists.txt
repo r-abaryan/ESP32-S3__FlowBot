@@ -17,7 +17,7 @@ endif()
 
 # Shared, hardware-independent animation/rendering core.
 # The ESP32-S3 firmware compiles src/face.c unchanged (see firmware/).
-add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/provisioning.c src/json_min.c src/app.c src/form_decode.c src/ws_reasm.c)
+add_library(flowbot_core STATIC src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/provisioning.c src/json_min.c src/app.c src/form_decode.c src/ws_reasm.c src/setup.c)
 target_include_directories(flowbot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_library(MATH_LIBRARY m)
 if(MATH_LIBRARY)
@@ -70,7 +70,7 @@ if(FLOWBOT_BUILD_TESTS)
     if(FLOWBOT_ENABLE_LVGL)
         # The LVGL-gated view compiles separately so the shared core stays
         # LVGL-free for every other target (host, sanitizers, firmware).
-        add_library(flowbot_lvgl_view STATIC src/lvgl_view.c)
+        add_library(flowbot_lvgl_view STATIC src/lvgl_view.c src/lvgl_setup.c)
         target_include_directories(flowbot_lvgl_view PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_include_directories(flowbot_lvgl_view PRIVATE
@@ -84,6 +84,12 @@ if(FLOWBOT_BUILD_TESTS)
         target_compile_definitions(flowbot_lvgl_view_tests PRIVATE FB_HAVE_LVGL LV_CONF_INCLUDE_SIMPLE)
         target_link_libraries(flowbot_lvgl_view_tests PRIVATE flowbot_lvgl_view)
         add_test(NAME lvgl_view COMMAND flowbot_lvgl_view_tests)
+        add_executable(flowbot_lvgl_setup_tests tests/test_lvgl_setup.c)
+        target_include_directories(flowbot_lvgl_setup_tests PRIVATE
+            ${FLOWBOT_LVGL_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lv_conf_host)
+        target_compile_definitions(flowbot_lvgl_setup_tests PRIVATE FB_HAVE_LVGL LV_CONF_INCLUDE_SIMPLE)
+        target_link_libraries(flowbot_lvgl_setup_tests PRIVATE flowbot_lvgl_view)
+        add_test(NAME lvgl_setup COMMAND flowbot_lvgl_setup_tests)
     endif()
     add_executable(flowbot_voice_tests tests/test_voice.c)
     target_link_libraries(flowbot_voice_tests PRIVATE flowbot_core)
@@ -111,7 +117,7 @@ if(FLOWBOT_BUILD_TESTS)
     endif()
     add_test(NAME sdl_adapter COMMAND flowbot_sdl_adapter_tests)
     set_tests_properties(sdl_adapter PROPERTIES TIMEOUT 120)
-    foreach(name device_client provisioning app json ws_reasm form_decode)
+    foreach(name device_client provisioning setup app json ws_reasm form_decode)
         add_executable(flowbot_${name}_tests tests/test_${name}.c)
         target_link_libraries(flowbot_${name}_tests PRIVATE flowbot_core)
         add_test(NAME ${name} COMMAND flowbot_${name}_tests)

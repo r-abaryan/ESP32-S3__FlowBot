@@ -19,6 +19,17 @@ CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 # (esp_websocket_client 1.9 has no such Kconfig in IDF 5.3.2; default WS
 # protocol is compiled in. Removed dead symbol assignment.)
 CONFIG_LWIP_SNTP_MAX_SERVERS=1
+# The face is drawn by the CPU: these make it move smoothly. The tick is the
+# shortest pause between two pictures.
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# LVGL takes its settings from here, not from an lv_conf.h.
+CONFIG_LV_COLOR_DEPTH_16=y
+CONFIG_LV_BUILD_EXAMPLES=n
+CONFIG_LV_THEME_DEFAULT_DARK=y
+# Shorter than FRAME_MS in main.c, which sets the pace.
+CONFIG_LV_DISP_DEF_REFR_PERIOD=10
 # Wi-Fi via provisioning FSM only; no committed SSIDs/passwords.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8

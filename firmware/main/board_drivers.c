@@ -71,11 +71,26 @@ static void ili9341_init(void) {
     gpio_set_level(FB_PIN_LCD_BL, 1);
 }
 
+static spi_transaction_t s_area; /* the area on its way */
+static bool s_area_sending;
+
+static void area_sent(spi_transaction_t *done) {
+    if (done->user) ((void (*)(void))done->user)();
+}
+
+static bool wait_for_area(spi_device_handle_t device) {
+    spi_transaction_t *done;
+    if (s_area_sending && spi_device_get_trans_result(device, &done, portMAX_DELAY) != ESP_OK)
+        return false;
+    s_area_sending = false;
+    return true;
+}
+
 bool fb_board_flush_area(fb_board_t *board, int x0, int y0, int x1, int y1,
-                         const uint16_t *pixels) {
+                         const uint16_t *pixels, void (*sent)(void)) {
     if (!board || !board->display_ok || !pixels) return false;
     g_board = board;
-    gpio_set_level(FB_PIN_LCD_DC, 0);
+    if (!wait_for_area(board->spi_dev)) return false;
     uint8_t caset[4] = {(uint8_t)(x0 >> 8), (uint8_t)x0, (uint8_t)(x1 >> 8),
                         (uint8_t)x1};
     uint8_t raset[4] = {(uint8_t)(y0 >> 8), (uint8_t)y0, (uint8_t)(y1 >> 8),
@@ -85,8 +100,10 @@ bool fb_board_flush_area(fb_board_t *board, int x0, int y0, int x1, int y1,
     lcd_spi_write(0x2C, NULL, 0);
     gpio_set_level(FB_PIN_LCD_DC, 1);
     size_t n = (size_t)(x1 - x0 + 1) * (size_t)(y1 - y0 + 1) * 2;
-    spi_transaction_t t = {.length = n * 8, .tx_buffer = pixels};
-    return spi_device_transmit(board->spi_dev, &t) == ESP_OK;
+    s_area = (spi_transaction_t){.length = n * 8, .tx_buffer = pixels, .user = (void *)sent};
+    if (spi_device_queue_trans(board->spi_dev, &s_area, portMAX_DELAY) != ESP_OK) return false;
+    s_area_sending = true;
+    return sent != NULL || wait_for_area(board->spi_dev);
 }
 
 /* --- HAL display --- */
@@ -98,7 +115,7 @@ static fb_hal_result_t disp_init(void *ctx) {
 static fb_hal_result_t disp_flush(void *ctx, int x, int y, int w, int h,
                                   const uint16_t *px) {
     (void)ctx;
-    return fb_board_flush_area(g_board, x, y, x + w - 1, y + h - 1, px)
+    return fb_board_flush_area(g_board, x, y, x + w - 1, y + h - 1, px, NULL)
                ? FB_HAL_OK
                : FB_HAL_ERR_NOT_SUPPORTED;
 }
@@ -237,6 +254,7 @@ void fb_board_init_es3c28p(fb_board_t *board) {
             .mode = 0,
             .spics_io_num = FB_PIN_LCD_CS,
             .queue_size = 1,
+            .post_cb = area_sent,
         };
         e = spi_bus_add_device(LCD_HOST, &devcfg,
                                (spi_device_handle_t *)&board->spi_dev);

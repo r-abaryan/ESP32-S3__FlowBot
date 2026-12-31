@@ -60,6 +60,9 @@ bool fb_lvgl_view_init(fb_lvgl_view_t *view, lv_obj_t *parent, int width,
         lv_obj_set_pos(view->caption, 0, (lv_coord_t)(height > 60 ? 8 : 0));
         lv_obj_set_style_text_color(view->caption, lv_color_white(),
                                     LV_PART_MAIN);
+        /* The eyes may be behind it. */
+        lv_obj_set_style_bg_color(view->caption, lv_color_black(), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(view->caption, LV_OPA_60, LV_PART_MAIN);
         lv_label_set_text(view->caption, "");
         lv_obj_add_flag(view->caption, LV_OBJ_FLAG_HIDDEN);
     }

@@ -19,7 +19,7 @@
 - [x] Pairing, the connection, the state on the face and notices, tested on a computer with `flowbot_device`
 - [x] The same in the firmware: compiled only
 - [x] `flowbot_device` with the real FlowSynt
-- [ ] The board with the real FlowSynt
+- [x] The board with the real FlowSynt
 - [x] FlowSynt sends notices (the button was dropped by FlowSynt and removed here)
 
 ## 4. Voice — later
@@ -38,4 +38,9 @@
 - [x] ES3C28P vendor-documented profile recorded (`docs/BOARD.md`, `board_es3c28p.h`); simulator defaults 320x240 landscape, `--portrait` = native 240x320; vendor page re-verified + schematic codec (ES8311/U5, SC8002B/U6) recorded 2026-12-27 (`docs/REVIEW-2026-12-27.md`, `docs/HARDWARE-BRINGUP.md`)
 - [ ] On arrival: follow `docs/HARDWARE-BRINGUP.md` §1–§3; run vendor display/touch/audio example unmodified
 - [x] `fb_display`/`fb_touch`/`fb_audio`/`fb_power` interfaces + mock drivers (`hal.h`/`hal_mock.c`); ESP-IDF v5.3.2 + LVGL 8.3.11 pinned in CI with verified flash bundle. Provisional real drivers compiled — **on-device verification pending physical board** (see `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`)
-- [ ] First on-device face at 30-60 FPS; then pairing with the real FlowSynt
+- [x] First face on the board, at about 19 pictures a second
+- [x] Wi-Fi and code typed on the screen; boards with a very small screen use a phone (`FB_BOARD_SETUP_ON_SCREEN`)
+- [x] Pairing the board with the real FlowSynt
+- [ ] More boards, each with its own `board_*.h`
+- [ ] The phone's page lists the Wi-Fi in reach and opens by itself
+- [ ] A web page with one Install button

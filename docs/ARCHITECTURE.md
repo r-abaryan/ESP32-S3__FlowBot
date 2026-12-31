@@ -48,6 +48,7 @@ The network is not part of `hal.h`: `fb_client_platform_t` in `device_client.h` 
 ## Tasks in the firmware
 
 - `display` (`main.c`): takes events, reads touch, moves the face, draws. The only one that calls LVGL.
+- The setup's steps are in `setup.c` and its screens in `lvgl_setup.c`. A board whose screen is too small to type on sets `FB_BOARD_SETUP_ON_SCREEN` to 0 in its header, and then only has the page for a phone.
 - `net` (`net.c`): Wi-Fi, the setup page, pairing, the connection. Callbacks of Wi-Fi, the web page and the WebSocket only post events to it.
 
 ## Security & reliability

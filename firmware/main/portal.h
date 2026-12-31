@@ -1,6 +1,7 @@
 /*
  * The device's own Wi-Fi with its setup page, at http://192.168.4.1. The
- * page asks for the home Wi-Fi and the code from FlowSynt.
+ * page asks for the home Wi-Fi and the code from FlowSynt. Boards with a big
+ * enough screen can be set up there instead (flowbot/setup.h).
  */
 #ifndef FLOWBOT_FW_PORTAL_H
 #define FLOWBOT_FW_PORTAL_H

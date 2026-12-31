@@ -105,7 +105,7 @@ static target_t target_for(fb_state_t s) {
         case FB_STATE_IDLE:
         default: /* cyan pills + smile */
             return (target_t){0.85f, 1.00f, 0.00f, 0.00f, 0.05f, 0.50f, 0.15f, 0.00f,
-                              0.04f, 0.05f, 0.07f, 250.0f,
+                              0.04f, 0.05f, 0.07f, 130.0f,
                               0.13f, 0.83f, 0.93f, 1, 0, 0, 1, 0, 0, 0, 0};
     }
 }
@@ -226,16 +226,20 @@ void fb_face_update(fb_face_t *face, uint32_t dt_ms, float audio_level) {
     switch (face->state) {
         case FB_STATE_IDLE:
             if (now >= face->wander_next_ms) {
-                face->wander_gaze_x = rng_range(face, -0.7f, 0.7f);
-                face->wander_gaze_y = rng_range(face, -0.35f, 0.45f);
-                face->wander_next_ms = now + 1200 + (uint64_t)(rng_unit(face) * 2000.0f);
+                /* A look to one side, or back to the middle. */
+                float where = rng_unit(face);
+                if (where < 0.3f) face->wander_gaze_x = rng_range(face, -0.15f, 0.15f);
+                else if (where < 0.65f) face->wander_gaze_x = rng_range(face, -1.0f, -0.55f);
+                else face->wander_gaze_x = rng_range(face, 0.55f, 1.0f);
+                face->wander_gaze_y = rng_range(face, -0.6f, 0.6f);
+                face->wander_next_ms = now + 900 + (uint64_t)(rng_unit(face) * 2000.0f);
             }
             gx_t = face->wander_gaze_x;
             gy_t = face->wander_gaze_y;
             break;
         case FB_STATE_THINKING: { /* slow scanning gaze, up-left bias */
             float a = t * 0.9f;
-            gx_t = -0.35f + 0.40f * sinf(a);
+            gx_t = -0.20f + 0.70f * sinf(a);
             gy_t = -0.40f + 0.25f * cosf(a * 0.7f);
             break;
         }

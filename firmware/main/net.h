@@ -18,12 +18,16 @@
 typedef enum {
     FB_NET_WIFI_UP = 1,
     FB_NET_WIFI_DOWN,
-    FB_NET_PAGE_SENT,   /* page */
+    FB_NET_PAGE_SENT,   /* page: from the phone or the screen */
     FB_NET_WS_OPENED,   /* connection */
     FB_NET_WS_TEXT,     /* connection, text: the task frees it */
     FB_NET_WS_CLOSED,   /* connection, http_status, close_code */
     FB_NET_FACTORY_RESET, /* the owner asks to erase what the board saved */
-    FB_NET_OPEN_SETUP,  /* the owner asks for the setup page */
+    FB_NET_OPEN_SETUP,  /* the owner asks to set it up */
+    FB_NET_IN_USE,      /* somebody is setting it up on the screen */
+    FB_NET_SEARCH,      /* look for Wi-Fi */
+    FB_NET_SEARCHED,    /* the radio has looked */
+    FB_NET_OPEN_PAGE,   /* set it up with a phone instead */
 } fb_net_event_kind_t;
 
 typedef struct {
@@ -40,8 +44,9 @@ typedef struct {
 } fb_net_event_t;
 
 /* Starts the task. It sends fb_app_event_t to `app_events`. On a board that
- * cannot save it only says so. */
-void fb_net_start(QueueHandle_t app_events);
+ * cannot save it only says so. on_screen: it is set up on its own screen, and
+ * the page for a phone opens only when asked for. */
+void fb_net_start(QueueHandle_t app_events, bool on_screen);
 /* False when the event could not be taken. Never waits long. */
 bool fb_net_post(const fb_net_event_t *event);
 

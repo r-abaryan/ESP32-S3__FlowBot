@@ -19,6 +19,9 @@
 #define FB_BOARD_FLASH_MB 16
 #define FB_BOARD_PSRAM_MB 8
 #define FB_BOARD_CPU_MAX_MHZ 240
+/* The screen is big enough to type on. A board where it is not, such as one
+ * of a watch's size, has 0 here and is set up with a phone only. */
+#define FB_BOARD_SETUP_ON_SCREEN 1
 
 /* Display: 2.8" IPS TFT, ILI9341V, 4-line SPI, native 240x320 portrait.
  * Landscape 320x240 is used by rotating the panel (MADCTL) in the driver;

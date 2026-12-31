@@ -118,3 +118,34 @@ bool fb_wifi_next_command(fb_wifi_t *wifi, fb_wifi_command_t *next) {
             (size_t)wifi->command_count * sizeof(wifi->commands[0]));
     return true;
 }
+
+/* -- The Wi-Fi in reach -- */
+
+/* The font has no other letters, and anyone near may have chosen the name. */
+static bool can_be_shown(const char *text) {
+    if (!text[0] || strlen(text) >= FB_WIFI_SSID_MAX) return false;
+    for (; *text; text++)
+        if (*text < ' ' || *text > '~') return false;
+    return true;
+}
+
+void fb_wifi_add_network(fb_wifi_network_t *list, int *count, const char *ssid,
+                         int strength, bool open) {
+    if (!can_be_shown(ssid)) return;
+    for (int i = 0; i < *count; i++) {
+        if (strcmp(list[i].ssid, ssid) != 0) continue;
+        if (list[i].strength >= strength) return;
+        memmove(&list[i], &list[i + 1], (size_t)(*count - i - 1) * sizeof(list[0]));
+        (*count)--;
+        break;
+    }
+    int at = 0;
+    while (at < *count && list[at].strength >= strength) at++;
+    if (at == FB_WIFI_NETWORKS_MAX) return;
+    if (*count == FB_WIFI_NETWORKS_MAX) (*count)--;
+    memmove(&list[at + 1], &list[at], (size_t)(*count - at) * sizeof(list[0]));
+    strcpy(list[at].ssid, ssid);
+    list[at].strength = strength;
+    list[at].open = open;
+    (*count)++;
+}

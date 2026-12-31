@@ -53,7 +53,7 @@ breaking the other.
 |---|---|---|
 | `hello_ack` | `device_id`, `name` (the FlowBot's) | First, once connected |
 | `agent.state` | `state`, `text` | Next, and each time it changes |
-| `notification` | `id`, `kind` (`finished`, `partial`, `failed`), `text` | When a task ends, after the `agent.state` that says so. The device shows it until the next state or a touch |
+| `notification` | `id`, `kind` (`finished`, `partial`, `failed`), `text` | When a task ends, after the `agent.state` that says so. The device shows it until the next state or a touch; `finished` for eight seconds at most |
 | `error` | `code` (`bad_message`, `unknown_type`, `unsupported_version`) | After a message it did not take. The connection stays open |
 
 | `state` | `text` | The FlowBot |

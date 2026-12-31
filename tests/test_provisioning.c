@@ -147,6 +147,30 @@ static void test_long_values(void) {
           "the longest that Wi-Fi allows fit");
 }
 
+static void test_networks(void) {
+    fb_wifi_network_t list[FB_WIFI_NETWORKS_MAX];
+    int count = 0;
+    fb_wifi_add_network(list, &count, "Home", -70, false);
+    fb_wifi_add_network(list, &count, "Cafe", -50, true);
+    fb_wifi_add_network(list, &count, "", -10, true);
+    fb_wifi_add_network(list, &count, "Caf\xc3\xa9", -10, true);
+    fb_wifi_add_network(list, &count, "a\nb", -10, true);
+    CHECK(count == 2 && strcmp(list[0].ssid, "Cafe") == 0 && list[0].open, "the strongest is first, and only what can be shown");
+    fb_wifi_add_network(list, &count, "Home", -40, false);
+    fb_wifi_add_network(list, &count, "Home", -80, false);
+    CHECK(count == 2 && strcmp(list[0].ssid, "Home") == 0 && list[0].strength == -40, "each name once, as its strongest");
+    for (int i = 0; i < 20; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "n%d", i);
+        fb_wifi_add_network(list, &count, name, -60 + i, false);
+    }
+    CHECK(count == FB_WIFI_NETWORKS_MAX && list[0].strength == -40 &&
+              list[FB_WIFI_NETWORKS_MAX - 1].strength >= -51, "a full list keeps the strongest");
+    bool sorted = true;
+    for (int i = 1; i < count; i++) sorted = sorted && list[i - 1].strength >= list[i].strength;
+    CHECK(sorted, "in order");
+}
+
 int main(void) {
     test_new_device();
     test_wrong_password();
@@ -154,5 +178,6 @@ int main(void) {
     test_known_wifi();
     test_asked_for_the_page();
     test_long_values();
+    test_networks();
     return finish("provisioning");
 }

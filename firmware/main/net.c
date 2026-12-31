@@ -43,6 +43,9 @@ static fb_client_t s_client;
 static fb_wifi_t s_wifi;
 static uint64_t s_wifi_since_ms; /* when joining, or the page, began */
 static atomic_bool s_wifi_event_lost;
+static bool s_on_screen;
+static bool s_page_open;
+static bool s_search; /* as soon as the radio is free */
 static bool s_wifi_saved = true, s_key_saved = true;
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
@@ -66,13 +69,16 @@ static void tell_wifi(void) {
     event.kind = FB_APP_EV_WIFI;
     event.wifi = s_wifi.state;
     event.wifi_refused = s_wifi.refused;
+    strlcpy(event.wifi_name, s_wifi.proven ? s_wifi.ssid : "", sizeof(event.wifi_name));
     strlcpy(event.setup_ssid, fb_portal_ssid(), sizeof(event.setup_ssid));
     strlcpy(event.setup_password, fb_portal_password(), sizeof(event.setup_password));
     xQueueSend(s_app_events, &event, portMAX_DELAY);
 }
 
 static void tell_saving(fb_saving_t saving) {
-    fb_app_event_t event = {.kind = FB_APP_EV_SAVING, .saving = saving};
+    static fb_app_event_t event;
+    event.kind = FB_APP_EV_SAVING;
+    event.saving = saving;
     xQueueSend(s_app_events, &event, portMAX_DELAY);
 }
 
@@ -107,6 +113,8 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         post_wifi(FB_NET_WIFI_UP);
         return;
     }
+    if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE)
+        fb_net_post(&(fb_net_event_t){.kind = FB_NET_SEARCHED});
     if (base != WIFI_EVENT || id != WIFI_EVENT_STA_DISCONNECTED) return;
     const wifi_event_sta_disconnected_t *ended = data;
     ESP_LOGW(TAG, "Wi-Fi ended, reason %d", ended->reason);
@@ -151,16 +159,64 @@ static void join(void) {
     if (error != ESP_OK) ESP_LOGW(TAG, "cannot join: %s", esp_err_to_name(error));
 }
 
+/* -- Setting it up -- */
+
+/* The radio cannot look for others while it is joining one. */
+static void search(void) {
+    esp_wifi_disconnect();
+    s_search = true;
+}
+
+static void searched(void) {
+    static wifi_ap_record_t records[24];
+    static fb_app_event_t event;
+    uint16_t found = sizeof(records) / sizeof(records[0]);
+    if (esp_wifi_scan_get_ap_records(&found, records) != ESP_OK) found = 0;
+    if (s_wifi.state != FB_WIFI_SETUP || s_page_open) return;
+    event.kind = FB_APP_EV_NETWORKS;
+    event.network_count = 0;
+    for (int i = 0; i < found; i++)
+        fb_wifi_add_network(event.networks, &event.network_count, (const char *)records[i].ssid,
+                            records[i].rssi, records[i].authmode == WIFI_AUTH_OPEN);
+    ESP_LOGI(TAG, "%d Wi-Fi in reach", event.network_count);
+    xQueueSend(s_app_events, &event, portMAX_DELAY);
+}
+
+static void open_page(void) {
+    s_search = false;
+    esp_wifi_scan_stop();
+    s_page_open = fb_portal_start();
+    if (s_page_open) return;
+    ESP_LOGE(TAG, "the setup page cannot be opened; restarting");
+    esp_restart();
+}
+
+static void close_page(void) {
+    s_search = false;
+    esp_wifi_scan_stop();
+    if (s_page_open) fb_portal_stop();
+    s_page_open = false;
+}
+
+static void open_setup(void) {
+    if (s_wifi.state != FB_WIFI_SETUP) {
+        fb_wifi_open_setup(&s_wifi);
+    } else if (s_on_screen && s_page_open) { /* back from the phone */
+        close_page();
+        search();
+        tell_wifi();
+    }
+}
+
 static void carry_out(fb_wifi_command_t command) {
     switch (command) {
     case FB_WIFI_OPEN_SETUP:
-        end_connection(); /* the page's Wi-Fi takes the place of the home's */
-        if (fb_portal_start()) return;
-        ESP_LOGE(TAG, "the setup page cannot be opened; restarting");
-        esp_restart();
+        end_connection(); /* the radio is needed for the setup */
+        if (s_on_screen) search();
+        else open_page();
         return;
     case FB_WIFI_CLOSE_SETUP:
-        fb_portal_stop();
+        close_page();
         return;
     case FB_WIFI_JOIN:
         join();
@@ -187,7 +243,7 @@ static void follow_wifi(void) {
 /* Ends the task. The screen says why, until the board is restarted. */
 static void stop_unsafe(void) {
     tell_saving(FB_SAVING_UNSAFE);
-    fb_portal_stop();
+    close_page();
     vTaskDelete(NULL);
 }
 
@@ -198,6 +254,7 @@ static void page_sent(const fb_net_event_t *event) {
 
 static void handle(fb_net_event_t *event) {
     bool ended = event->connection != fb_transport_connection();
+    bool on_screen = s_wifi.state == FB_WIFI_SETUP && !s_page_open;
     switch (event->kind) {
     case FB_NET_WIFI_UP:
         fb_wifi_up(&s_wifi);
@@ -228,7 +285,22 @@ static void handle(fb_net_event_t *event) {
         esp_restart();
         break;
     case FB_NET_OPEN_SETUP:
-        fb_wifi_open_setup(&s_wifi);
+        open_setup();
+        break;
+    case FB_NET_IN_USE:
+        if (on_screen) s_wifi_since_ms = now_ms();
+        break;
+    case FB_NET_SEARCH:
+        if (on_screen) search();
+        break;
+    case FB_NET_SEARCHED:
+        searched();
+        break;
+    case FB_NET_OPEN_PAGE:
+        if (!on_screen) break;
+        open_page();
+        s_wifi_since_ms = now_ms();
+        tell_wifi();
         break;
     }
 }
@@ -238,6 +310,7 @@ static void watch_the_clock(void) {
      * connection that is made again is right, an old one may not be. */
     if (atomic_exchange(&s_wifi_event_lost, false)) fb_wifi_down(&s_wifi);
     if (s_client.connection && fb_transport_lost()) end_connection();
+    if (s_search && esp_wifi_scan_start(NULL, false) == ESP_OK) s_search = false;
     uint64_t waited = now_ms() - s_wifi_since_ms;
     if (s_wifi.state == FB_WIFI_CONNECTING && waited >= JOIN_TIMEOUT_MS)
         fb_wifi_down(&s_wifi);
@@ -267,7 +340,8 @@ static uint32_t random_number(void *ctx) {
     return esp_random();
 }
 
-void fb_net_start(QueueHandle_t app_events) {
+void fb_net_start(QueueHandle_t app_events, bool on_screen) {
+    s_on_screen = on_screen;
     s_app_events = app_events;
     s_events = xQueueCreate(EVENTS_MAX, sizeof(fb_net_event_t));
     ESP_ERROR_CHECK(s_events ? ESP_OK : ESP_ERR_NO_MEM);

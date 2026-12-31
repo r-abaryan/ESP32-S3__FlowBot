@@ -10,14 +10,14 @@ A small touchscreen companion for your desk. It pairs with one of your FlowBots 
 
 - **Shows the FlowBot's state at a glance**: ready, working, waiting for you, paused or stopped.
 - **Connects by itself.** You pair it once with a short code. After a restart or a lost connection it comes back alone.
-- **Tells you when a task ends**: finished, partly finished or failed, until you touch the screen.
+- **Tells you when a task ends.** "Finished" shows for a few seconds. "Partly finished" and "Failed" stay until you touch the screen or the FlowBot goes on.
 - **Never decides for you.** When the FlowBot needs an approval, the device only says so. You approve in FlowSynt.
 
 Voice comes later, once FlowSynt offers it.
 
 ## Where it stands
 
-**The firmware has not run on a real board yet.** It compiles, and the code that decides what the device does is tested on a computer. The screen, the touch and the Wi-Fi still have to prove themselves. [STATUS.md](STATUS.md) says exactly what was checked and what was not.
+**The firmware is new on real boards.** On one, the setup on the screen, pairing with FlowSynt and the faces for working, waiting and finished all work. The setup with a phone has not been tried on a board yet. [STATUS.md](STATUS.md) says exactly what was checked and what was not.
 
 You can already try it without a board: see [Try it on a computer](#try-it-on-a-computer).
 
@@ -30,24 +30,33 @@ You can already try it without a board: see [Try it on a computer](#try-it-on-a-
 
 ## Set up the device
 
-### 1. Put the firmware on the board
+### 1. Install it
 
-**The first time, follow [the first start, step by step](docs/FIRST-BOOT-HARDWARE-VALIDATION.md).** It begins with the maker's own example, so that you know the board is good before you change anything.
+1. Download **`flowbot-install.bin`** from the newest [release](https://github.com/r-abaryan/ESP32-S3__FlowBot/releases).
+2. Connect the board to your computer with a USB-C data cable.
+3. Open [Espressif's ESP Tool](https://espressif.github.io/esptool-js/) in Chrome or Edge, and press **Connect**.
+4. Choose the file, set the address to `0x0`, and press **Program**.
+5. Unplug the board and plug it in again. A face appears.
 
-In short: open the newest successful run on this repository's Actions page and download `firmware-esp32s3`. In its `flash-bundle` folder, run:
-
-```sh
-pip install esptool
-esptool.py --chip esp32s3 erase_flash            # the first time only
-esptool.py --chip esp32s3 write_flash @flash_args
-```
+This erases the program that came with the board. [The install guide](docs/INSTALL.md) shows how to keep a copy of it, how to install with a command, how to update later, and what to do if something does not work.
 
 ### 2. Pair it
 
-1. The device opens a Wi-Fi of its own. Its screen shows the name and the password.
-2. In FlowSynt, open your FlowBot's **Connections** and press **Add device**. You get a code that works once and for 15 minutes. Write it down.
-3. Join the device's Wi-Fi with your phone and open `192.168.4.1`. Your phone may warn that there is no internet: stay connected.
-4. Enter your own Wi-Fi and the code, then press **Connect**.
+The device needs two things from you: your Wi-Fi, which it joins to reach the internet, and a code from FlowSynt.
+
+**Get the code:** in FlowSynt, open your FlowBot's **Connections** and press **Add device**. The code works once and for 15 minutes.
+
+**On the device's screen:**
+
+1. Tap your Wi-Fi in the list.
+2. Type its password and tap ✓.
+3. Type the code and tap ✓.
+
+**Or with a phone**, which is easier for a long password, and the only way on boards with a very small screen:
+
+1. Tap **Use a phone instead**, at the end of the list. The device opens a Wi-Fi of its own, only for the setup. Its screen shows the name and the password.
+2. Join it with your phone and open `192.168.4.1`. Your phone may warn that there is no internet: stay connected.
+3. Enter your own Wi-Fi and the code, then press **Connect**. The device closes its Wi-Fi and joins yours.
 
 The screen shows how it goes. When it is done, you see your FlowBot's name.
 
@@ -71,7 +80,7 @@ The screen shows how it goes. When it is done, you see your FlowBot's name.
 | This board cannot save safely | Restart it. If that does not help, something else is in the place where it saves: erase the flash and install the firmware once more |
 | Connecting to Wi-Fi, and it stays there | Try a USB charger instead of a computer's port |
 
-If the screen stays dark, start with [the first start guide](docs/FIRST-BOOT-HARDWARE-VALIDATION.md).
+If the screen stays dark, or the board does not connect to your computer, see [the install guide](docs/INSTALL.md#if-it-does-not-work).
 
 ## Keep it safe
 
@@ -145,7 +154,7 @@ idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-It expects octal PSRAM, which this board should have. With another type it does not start: see [the first start guide](docs/FIRST-BOOT-HARDWARE-VALIDATION.md). More about the code is in [firmware/README.md](firmware/README.md).
+It expects octal PSRAM, which this board should have. With another type it does not start. More about the code is in [firmware/README.md](firmware/README.md).
 
 ## How the code is organised
 
@@ -162,7 +171,7 @@ The face's name, eye colour and eye size are in `fb_config_t` (`include/flowbot/
 
 ## Read more
 
-- **Using the board:** [first start](docs/FIRST-BOOT-HARDWARE-VALIDATION.md), [full hardware checklist](docs/HARDWARE-BRINGUP.md), [the board's parts and pins](docs/BOARD.md)
+- **Using the board:** [install it](docs/INSTALL.md), [test it on a real board](docs/FIRST-BOOT-HARDWARE-VALIDATION.md), [full hardware checklist](docs/HARDWARE-BRINGUP.md), [the board's parts and pins](docs/BOARD.md)
 - **How it works:** [architecture](docs/ARCHITECTURE.md), [messages](docs/API.md), [the character](docs/CHARACTER.md)
 - **The project:** [status](STATUS.md), [roadmap](ROADMAP.md), [plan for FlowSynt](docs/INTEGRATION-ROADMAP.md), [review of 2026-12-27](docs/REVIEW-2026-12-27.md)
 - **Changing the code:** [working rules](AGENTS.md)

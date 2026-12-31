@@ -1,165 +1,75 @@
-# First start on the board (ES3C28P)
+# Test the firmware on a real board (ES3C28P)
 
-Takes the firmware to its first start on the board, and through pairing with
-FlowSynt. Tick a box only with evidence: a photo, a piece of the log, a
-reading. The longer list is `docs/HARDWARE-BRINGUP.md`.
+This is the checklist for whoever tests a new version on the board. **To install and use FlowBot, you only need [INSTALL.md](INSTALL.md).**
 
-**Order:** do §2, the vendor's example, before flashing FlowBot. If that
-cannot light the screen, the fault is in the board, the cable or the tools,
-and nothing below means anything.
+Go from top to bottom. Tick a box only when you have seen it yourself, and keep the proof: a photo, a piece of the log, a number. When something is wrong, stop there and go to [§9](#9-when-something-is-wrong).
 
-You need: the board, a USB-C **data** cable, a 2.4 GHz Wi-Fi (the ESP32-S3
-has no 5 GHz), a phone or laptop, and for §6 a FlowSynt that offers "Add
-device".
+You need the board, a USB-C **data** cable, a 2.4 GHz Wi-Fi, a phone, a computer with Python, and a FlowBot in FlowSynt.
 
-## DO THIS FIRST — read-only: preserve what is on the board now
+## 0. Look, and keep a copy
 
-The board arrives with the maker's program already in it. Nothing in
-this section erases, writes or burns anything. Do not flash FlowBot,
-and do not use the maker's `flash_download_tool`, until these steps
-are done and a backup exists. **No eFuse programming is authorised.**
+Work in a private folder **outside this repository**: these files contain the board's own numbers and all of its flash. Nothing in this part changes the board.
 
-Work in a private folder **outside this repository** (the outputs hold
-the board's unique IDs and, at the end, a full flash copy). Remove the
-MAC address, any serial number and your Wi-Fi name/password before
-sending any output anywhere.
+- [ ] A photo of both sides. The back says ES3C28P. (The ES3N28P has no touch.)
+- [ ] The tools are installed: `python -m pip install esptool esp-idf-monitor`
+- [ ] The board's port is known: `python -m serial.tools.list_ports`. It is called PORT below.
+- [ ] Nothing in the chip is locked: Secure Boot and flash encryption are disabled, and all six keys are `USER/EMPTY`. **Anything else: stop.**
 
-One step at a time; stop and record it if anything unexpected appears.
+  ```sh
+  python -m esptool --port PORT get-security-info
+  ```
+- [ ] The flash is copied **twice**, and both files have the same SHA-256. INSTALL.md shows [how to copy it](INSTALL.md#keep-the-boards-first-program). Keep one copy on another drive.
 
-1. Photograph both sides. The back silkscreen should read
-   ES3C28P / "ESP32-S3 240x320 Capacitive Touch" (ES3N28P has no
-   touch). Leave battery, speaker and SD card unplugged.
-2. Install the tools in a virtual environment:
-   `python -m pip install "esptool==5.7.0" esp-idf-monitor`
-3. Hold **BOOT**, plug in a USB-C **data** cable, release BOOT. The
-   installed program does not start; the screen may stay dark.
-   (This board has no USB-UART bridge chip: USB-Serial-JTAG only,
-   Windows 10+. UART0 is on the 4P socket.)
-4. Find the port: `python -m serial.tools.list_ports -v` — call it PORT.
-5. Security first. Expect: Secure Boot disabled, flash encryption disabled,
-   `SPI_BOOT_CRYPT_CNT` 0, all six key slots `USER/EMPTY`. **Anything else, or
-   "Secure Download Mode": stop.**
+"No serial data received"? Unplug the board, hold **BOOT**, plug it in and let go. You may have to do that before each command.
 
-   ```
-   python -m esptool --chip esp32s3 --port PORT --after no-reset get-security-info
-   ```
-6. Repeat step 3 before each command from here on. After one of them the
-   board may not answer the next ("No serial data received"): nothing is
-   broken, it only needs to be plugged in again. The eFuses, and the flash
-   (expect 16 MB; **not 16 MB: stop**):
+To see which program is in the copy, save this as `identify.py` and run `python identify.py first-program.bin`:
 
-   ```
-   python -m espefuse --chip esp32s3 --port PORT summary > efuse-private.txt
-   python -m esptool --chip esp32s3 --port PORT --after no-reset flash-id
-   ```
-7. Back up twice and compare SHA-256 (both 16777216 bytes, identical
-   hashes; otherwise change cable/port and read again). Each takes about two
-   minutes. Keep the hash beside the backup and a second copy on another
-   drive. Never upload the backup: it can contain Wi-Fi details.
-
-   ```
-   python -m esptool --chip esp32s3 --port PORT --after no-reset read-flash 0x0 0x1000000 backup-1.bin
-   python -m esptool --chip esp32s3 --port PORT --after no-reset read-flash 0x0 0x1000000 backup-2.bin
-   python -c "import hashlib; [print(len(d), hashlib.sha256(d).hexdigest(), f) for f in ('backup-1.bin','backup-2.bin') for d in [open(f,'rb').read()]]"
-   ```
-   Restoring later (not now) would write the whole backup back at `0x0`.
-8. Identify the installed program (reads only the file). Save as
-   `identify.py` beside the backup:
-
-   ```python
-   import struct, sys
-   d = open(sys.argv[1], "rb").read()
-   text = lambda at, n: d[at:at + n].split(b"\0")[0].decode("latin1")
-   print("size", hex(len(d)), "first byte", hex(d[0]))
-   at = 0x8000
-   while d[at:at + 2] == b"\xaa\x50":
-       kind, sub, start, size = struct.unpack("<BBII", d[at + 2:at + 12])
-       print(text(at + 12, 16), kind, hex(sub), hex(start), hex(size))
-       app = start + 32
-       if kind == 0 and d[app:app + 4] == b"\x32\x54\xcd\xab":
-           print("   app", text(app + 48, 32), text(app + 16, 32), "built", text(app + 96, 16),
-                 text(app + 80, 16), "IDF", text(app + 112, 32), "id", d[app + 144:app + 152].hex())
-       at += 32
-   ```
-
-   ```
-   python identify.py backup-1.bin
-   ```
-   The maker's Quick Start package holds prebuilt demos to compare
-   with: `xiaozhi` 1.7.6 / 2.0.2 (a voice assistant), and five LVGL
-   demos showing as `arduino-lib-builder`. A matching `id` is strong
-   evidence yours is one of those builds.
-9. Only after the backup: start log of the installed program
-   (restarts the board; 30 s, then Ctrl+]; press RESET once if silent):
-
-   ```
-   python -m esp_idf_monitor --port PORT --save-log
-   ```
-   Photograph the screen. Do not enter Wi-Fi details into the
-   installed program. If it stays silent, it may log to the UART socket.
-
-Record: step 5 output (minus `efuse-private.txt`), steps 6/8 output,
-whether both hashes matched, the start log and the photos.
-
-## 0. Before power
-
-- [ ] Unit photographed (top/bottom silkscreen); SKU reads ES3C28P
-      (touch), not ES3N28P. Markings recorded in `STATUS.md`.
-- [ ] USB-C **data** cable (charge-only cables hide serial); known-good
-      port. Bench notes file started; MAC recorded **outside** the repo.
-- [ ] Artifact verified before flashing: unpack `firmware-esp32s3`,
-      confirm `flash_args`, `flowbot_firmware.bin`,
-      `bootloader/bootloader.bin`, `partition_table/partition-table.bin`,
-      `ota_data_initial.bin`, `FLASHING.md` all present.
-
-## 1. Identity (unmodified hardware facts)
-
-- [ ] `esptool --chip esp32s3 chip_id` (or `idf.py` monitor banner):
-      chip ESP32-S3, flash **16 MB**, PSRAM **8 MB OPI** recorded: ____
-- [ ] **Heads-up, expected failure mode:** `sdkconfig.defaults` sets
-      `CONFIG_SPIRAM_MODE_OCT=y`. If the fitted module is quad-mode,
-      PSRAM init fails in the bootloader stage and the app never runs
-      (no serial output past boot). That is a *configuration* finding,
-      not a code crash: record it, switch to `CONFIG_SPIRAM_MODE_QUAD=y`,
-      rebuild, and note the change. Do not flash repeatedly hoping.
-
-## 2. Vendor example first (unmodified)
-
-Follow `docs/HARDWARE-BRINGUP.md` §2 verbatim: vendor Quick-Start example
-built unmodified; record IDF/LVGL versions, display colours/orientation,
-backlight IO45, touch corners at native 240×320 (I2C probe expect
-FT6336G `0x38`), audio codec probe (expect ES8311), amp enable GPIO1.
-- [ ] Vendor display example looks correct on this unit: ____
-- [ ] Vendor touch example registers at all corners: ____
-- [ ] Vendor audio path audible (if in example): ____
-
-## 3. Flash the bundle from CI
-
-All from inside the unpacked `flash-bundle/` directory (paths in
-`flash_args` are relative to it):
-
-```sh
-pip install esptool
-esptool.py --chip esp32s3 erase_flash            # first flash only
-esptool.py --chip esp32s3 --baud 921600 write_flash @flash_args
+```python
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+text = lambda at, n: d[at:at + n].split(b"\0")[0].decode("latin1")
+print("size", hex(len(d)), "first byte", hex(d[0]))
+at = 0x8000
+while d[at:at + 2] == b"\xaa\x50":
+    kind, sub, start, size = struct.unpack("<BBII", d[at + 2:at + 12])
+    print(text(at + 12, 16), kind, hex(sub), hex(start), hex(size))
+    app = start + 32
+    if kind == 0 and d[app:app + 4] == b"\x32\x54\xcd\xab":
+        print("   app", text(app + 48, 32), text(app + 16, 32), "built", text(app + 96, 16),
+              text(app + 80, 16), "IDF", text(app + 112, 32), "id", d[app + 144:app + 152].hex())
+    at += 32
 ```
 
-Offsets (`firmware/partitions.csv`): bootloader `0x0`, partition table `0x8000`,
-`ota_data_initial.bin` `0x14000`, app `0x20000` (`ota_0`, 4 MiB slot).
+```
+python identify.py backup-1.bin
+```
 
-- [ ] Flash completes with `Hash of data verified` for every segment
-- [ ] Re-run `write_flash @flash_args` a second time (idempotent; catches
-      marginal USB/serial): ____
+The maker's self-test shows as `arduino-lib-builder`.
 
-## 4. Serial console
+## 1. The board's parts
 
-- [ ] Console: `sdkconfig.defaults` sets no console override, so IDF
-      5.3.2 defaults apply (USB-Serial-JTAG on this target). Capture at
-      115200 baud or `idf.py monitor`. Record which console answered: ____
-- [ ] If **no** output at all: check USB cable/port and USB-Serial-JTAG
-      vs the 1.25 mm 4P UART socket (IO43 TX / IO44 RX) before declaring
-      a boot failure. A silent unit with a charge-only cable is the
-      most common false negative.
+- [ ] `python -m esptool --port PORT flash-id`: ESP32-S3, **16 MB** flash, **8 MB** embedded PSRAM: ____
+
+## 2. The maker's program works
+
+Plug the board in **without** holding BOOT. If its own program cannot show a picture, the fault is not in FlowBot.
+
+- [ ] The screen is bright and its colours look right: ____
+- [ ] It reacts to touch, in all four corners: ____
+
+## 3. Install FlowBot
+
+- [ ] As in [INSTALL.md](INSTALL.md), with `flowbot-install.bin`. A version that is not released yet: open its run on the Actions page and download `firmware-esp32s3`. The files are in `flash-bundle`.
+- [ ] It ends with `Hash of data verified`: ____
+
+## 4. Read the log
+
+```sh
+python -m esp_idf_monitor --port PORT --save-log
+```
+
+- [ ] Text appears. If there is none, press RESET once, then try another cable: ____
+- [ ] It does not start again and again. If it does, look for `PSRAM`: the firmware expects the 8 MB to be of the octal kind. With another kind, change `CONFIG_SPIRAM_MODE_OCT` in `firmware/sdkconfig.defaults`: ____
 
 ## 5. First start
 
@@ -168,7 +78,8 @@ part can be repeated as often as needed.
 
 The log says, in this order: the drivers' lines (`ILI9341V SPI init issued`,
 `FT6336G chip id`), `portal: setup page open on FlowBot-XXXX` and
-`flowbot: face: idle`.
+`flowbot: face: idle`. On a board that is set up on its screen,
+`net: N Wi-Fi in reach` takes the place of the `portal` line.
 
 - [ ] Those lines appear. Keep a copy of the whole log: ____
 - [ ] The face is on the glass the right way up, blinks, and keeps moving: ____
@@ -176,9 +87,10 @@ The log says, in this order: the drivers' lines (`ILI9341V SPI init issued`,
       upside down: `madctl` in `board_drivers.c` (its comment says how);
       like a photo negative: take out command `0x21` (inversion on); red and
       blue swapped: the `0x08` in `madctl`.
-- [ ] Under it: "Join Wi-Fi FlowBot-XXXX", a password, "Then open
-      192.168.4.1", and "Press Add device in FlowSynt to get a code."
-      All of it readable: ____
+- [ ] The setup lists the Wi-Fi in reach, and a tap chooses the row under the
+      finger, at the top, the bottom and both sides: ____
+- [ ] "Use a phone instead" shows "With a phone, join FlowBot-XXXX", a
+      password and "Then open 192.168.4.1", all of it readable: ____
 - [ ] The password is on the screen and **not** in the log: ____
 
 ## 6. Wi-Fi and pairing
@@ -187,25 +99,27 @@ In FlowSynt: the FlowBot's settings, Connections, Device, "Add device".
 The code works once and for 15 minutes. The 15-minute pairing code and
 the device's persistent key are two different credentials.
 
+- [ ] On the screen: choose the Wi-Fi, type its password and the code. The
+      right letters appear, and it connects: ____
 - [ ] A phone joins the device's Wi-Fi and opens `192.168.4.1`. The phone
       may say that this Wi-Fi has no internet: stay on it. The page
       refuses the same address reached through your home network: ____
 - [ ] It hangs on "Connecting to Wi-Fi": use a USB charger, not a computer's
       port, before looking further (`docs/BOARD.md`): ____
-- [ ] **A wrong Wi-Fi password first:** after a few tries the page opens
+- [ ] **A wrong Wi-Fi password first:** after a few tries the setup opens
       again and the screen says "That Wi-Fi name or password did not work."
       (the error face). The Wi-Fi that worked before is joined again: ____
-- [ ] **A wrong code:** the page opens again and the screen says "That code
+- [ ] **A wrong code:** the setup opens again and the screen says "That code
       did not work. Make a new one in FlowSynt." (the error face): ____
 - [ ] The right Wi-Fi and code: "Connecting to Wi-Fi", "Connecting to
       FlowSynt", then the FlowBot's state with its name under it.
       FlowSynt shows the device as connected. The device's own Wi-Fi
       is gone. ____
 - [ ] Unplug it and plug it in: it comes back without a code: ____
-- [ ] Flash the bundle again without erasing: it comes back without a
+- [ ] Install `flowbot-update.bin` as in INSTALL.md: it comes back without a
       code: ____
 - [ ] **Factory reset:** hold the screen for ten seconds. The board
-      restarts into the setup page. A copy of the flash from `0x9000`, 0xa000
+      restarts into the setup. A copy of the flash from `0x9000`, 0xa000
       bytes, shows neither the Wi-Fi's name nor its password. Delete the
       copy: ____
 
@@ -213,14 +127,14 @@ the device's persistent key are two different credentials.
 
 - [ ] Give the FlowBot a task in FlowSynt: the screen says "Working", then
       "Ready": ____
-- [ ] It says "Finished" at the end, until you touch the screen: ____
+- [ ] It says "Finished" at the end, and "Ready" again after eight seconds: ____
 - [ ] Let it ask for an approval: "Waiting for you". Touching the screen
       approves nothing: ____
 - [ ] A tap does nothing but clear a notice. Taps land where the finger is, in all
       four corners: ____
 - [ ] Restart the router: "Connecting to Wi-Fi", then the state again, by
       itself. The face keeps moving meanwhile: ____
-- [ ] Hold the screen for five seconds: the setup page opens. Leave it: after
+- [ ] Hold the screen for five seconds: the setup opens. Leave it: after
       five minutes the device goes back to its Wi-Fi: ____
 - [ ] Hold the screen for ten seconds: factory reset (see §6): ____
 - [ ] Remove the device in FlowSynt: it says "This device was removed. Add
@@ -234,10 +148,10 @@ the device's persistent key are two different credentials.
 - [ ] One hour connected: no restart, and the face as smooth as before: ____
 - [ ] PSRAM found by the bootloader: ____ MB, type ____
 
-## 9. Fail → record, don't thrash
+## 9. When something is wrong
 
 For every failure above record: step number, exact log excerpt, whether
-the vendor example (§2) passed, and whether a *config-only* change
+the maker's program (§2) worked, and whether a *config-only* change
 (octal→quad, console, baud) explains it. Board-dependent fixes land as
 their own commit with the evidence attached. Update `docs/BOARD.md` ticks and
 `STATUS.md` "Verified" only from these records.

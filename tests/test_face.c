@@ -126,6 +126,22 @@ static void test_states(void) {
     CHECK(finite_params(&f.params), "params finite across states");
 }
 
+static void test_looking_around(void) {
+    fb_face_t f;
+    fb_face_init(&f, NULL);
+    float left = 0, right = 0;
+    int middle = 0;
+    for (int i = 0; i < 1800; i++) { /* a minute */
+        fb_face_update(&f, 33, 0.0f);
+        if (f.params.gaze_x < left) left = f.params.gaze_x;
+        if (f.params.gaze_x > right) right = f.params.gaze_x;
+        if (fabsf(f.params.gaze_x) < 0.2f) middle++;
+    }
+    CHECK(left < -0.8f && right > 0.8f, "an idle face looks far to both sides");
+    CHECK(left >= -1.0f && right <= 1.0f, "and not further than allowed");
+    CHECK(middle > 180, "and at whoever is in front of it");
+}
+
 static void test_speaking_mouth(void) {
     fb_face_t f;
     fb_face_init(&f, NULL);
@@ -290,6 +306,7 @@ int main(void) {
     test_init_params();
     test_blink();
     test_states();
+    test_looking_around();
     test_speaking_mouth();
     test_determinism_and_framerate();
     test_robustness();

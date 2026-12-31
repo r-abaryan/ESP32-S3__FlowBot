@@ -20,8 +20,21 @@ extern "C" {
 /* The platform carries them out after each event, which gives two at most. */
 #define FB_WIFI_COMMANDS_MAX 6
 
+/* A Wi-Fi in reach. */
+typedef struct {
+    char ssid[FB_WIFI_SSID_MAX];
+    int strength; /* dBm */
+    bool open;    /* it has no password */
+} fb_wifi_network_t;
+#define FB_WIFI_NETWORKS_MAX 12
+
+/* Puts one into the list: the strongest first, each name once. A name that
+ * the screen cannot show is left out. */
+void fb_wifi_add_network(fb_wifi_network_t *list, int *count, const char *ssid,
+                         int strength, bool open);
+
 typedef enum {
-    FB_WIFI_SETUP = 0,  /* the device's own Wi-Fi and page are open */
+    FB_WIFI_SETUP = 0,  /* it is being set up: on its screen or its page */
     FB_WIFI_CONNECTING,
     FB_WIFI_CONNECTED,
 } fb_wifi_state_t;
