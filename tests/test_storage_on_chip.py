@@ -10,6 +10,7 @@ Needs ESP-IDF v5.3 and Espressif's QEMU (github.com/espressif/qemu). Run:
 """
 import os
 import queue
+import random
 import struct
 import subprocess
 import sys
@@ -159,12 +160,12 @@ def test_power_cuts(board, _installed):
     pairs = [" ".join(EARLIER), " ".join(WIFI)]
     board.run("open", save("wifi", EARLIER))
     found, busy = [], True
-    for cut in range(12):
+    for _ in range(10):
         before = board.storage
-        board.run("open", f"churn wifi {' '.join(WIFI)} {' '.join(EARLIER)}", cut_after=0.05 + 0.037 * cut)
+        board.run("open", f"churn wifi {' '.join(WIFI)} {' '.join(EARLIER)}", cut_after=random.uniform(0.02, 0.5))
         busy = busy and board.storage != before
         found += board.run("open", "load wifi")[1:]
-    check(all(pair in pairs for pair in found), f"each of 12 cuts leaves one whole pair: {found}")
+    check(all(pair in pairs for pair in found), f"each of 10 cuts leaves one whole pair: {found}")
     check(busy, "and each cut came while the board was saving")
 
 
@@ -191,8 +192,8 @@ def on_new_board(test, fresh):
 if __name__ == "__main__":
     build, QEMU = sys.argv[1:]
     fresh = program(build)
-    tests = [test_saving, test_forgetting, test_factory_reset, test_power_cuts, test_unreadable]
-    with ThreadPoolExecutor(len(tests)) as pool:
+    tests = [test_saving, test_forgetting, test_factory_reset, test_unreadable] + 4 * [test_power_cuts]
+    with ThreadPoolExecutor(4) as pool:
         for running in [pool.submit(on_new_board, test, fresh) for test in tests]:
             running.result()
     sys.exit(finish("storage_on_chip"))

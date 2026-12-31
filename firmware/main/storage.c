@@ -1,7 +1,8 @@
 /* What the board keeps over a restart - see storage.h. */
 #include "storage.h"
 
-#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -11,9 +12,14 @@
 static const char *TAG = "storage";
 
 #define SPACE "flowbot"
-/* A record: this byte, then both texts with their end marks. A later layout
- * gets another number, and this program then finds nothing it knows. */
-#define LAYOUT 1
+/* A record is one text: "1:", the length of the first text, ":", then both
+ * texts. A later layout gets another number, and this program then finds
+ * nothing it knows.
+ *
+ * Not a blob: when the power is cut while a blob is replaced, ESP-IDF 5.3.2
+ * can lose the old one and the new one. It takes the old data for a copy of
+ * the new (Page::mLoadEntryTable), and the new has no index yet. */
+#define LAYOUT "1:"
 #define RECORD_MAX 256
 
 bool fb_storage_open(void) {
@@ -23,17 +29,16 @@ bool fb_storage_open(void) {
 }
 
 bool fb_storage_save(const char *name, const char *first, const char *second) {
-    uint8_t record[RECORD_MAX] = {LAYOUT};
-    size_t first_size = strlen(first) + 1, second_size = strlen(second) + 1;
-    if (1 + first_size + second_size > sizeof(record)) return false;
-    memcpy(record + 1, first, first_size);
-    memcpy(record + 1 + first_size, second, second_size);
+    char record[RECORD_MAX];
+    int length = snprintf(record, sizeof(record), LAYOUT "%u:%s%s",
+                          (unsigned)strlen(first), first, second);
+    if (length < 0 || (size_t)length >= sizeof(record)) return false;
 
     nvs_handle_t nvs;
     esp_err_t error = nvs_open(SPACE, NVS_READWRITE, &nvs);
     if (error == ESP_OK) {
-        /* NVS writes the new record before it gives up the old one. */
-        error = nvs_set_blob(nvs, name, record, 1 + first_size + second_size);
+        /* NVS writes the new text before it gives up the old one. */
+        error = nvs_set_str(nvs, name, record);
         if (error == ESP_OK) error = nvs_commit(nvs);
         nvs_close(nvs);
     }
@@ -44,24 +49,22 @@ bool fb_storage_save(const char *name, const char *first, const char *second) {
 bool fb_storage_load(const char *name, char *first, size_t first_cap,
                      char *second, size_t second_cap) {
     first[0] = second[0] = '\0';
-    uint8_t record[RECORD_MAX];
+    char record[RECORD_MAX];
     size_t size = sizeof(record);
     nvs_handle_t nvs;
     if (nvs_open(SPACE, NVS_READONLY, &nvs) != ESP_OK) return false;
-    esp_err_t error = nvs_get_blob(nvs, name, record, &size);
+    esp_err_t error = nvs_get_str(nvs, name, record, &size);
     nvs_close(nvs);
-    if (error != ESP_OK || size < 3 || record[0] != LAYOUT || record[size - 1] != '\0')
-        return false;
+    if (error != ESP_OK || strncmp(record, LAYOUT, strlen(LAYOUT)) != 0) return false;
 
-    const char *texts = (const char *)record + 1;
-    size_t first_size = strlen(texts) + 1;
-    if (1 + first_size >= size) return false; /* the second is missing */
-    size_t second_size = strlen(texts + first_size) + 1;
-    if (1 + first_size + second_size != size || first_size > first_cap ||
-        second_size > second_cap)
+    char *texts;
+    unsigned long first_length = strtoul(record + strlen(LAYOUT), &texts, 10);
+    if (*texts++ != ':' || first_length > strlen(texts) || first_length >= first_cap ||
+        strlen(texts + first_length) >= second_cap)
         return false;
-    memcpy(first, texts, first_size);
-    memcpy(second, texts + first_size, second_size);
+    memcpy(first, texts, first_length);
+    first[first_length] = '\0';
+    strcpy(second, texts + first_length);
     return true;
 }
 
