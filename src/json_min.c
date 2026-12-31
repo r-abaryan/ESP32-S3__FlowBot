@@ -117,11 +117,11 @@ static int scan_object(js_t *j, const char *want, char *out, size_t cap){
                 result=1;
             } else if(j->p<j->end&&(*j->p=='t'||*j->p=='f')){
                 const char *s=j->p; if(!skip_value(j)){j->depth--;return -1;}
-                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap)c=cap-1; memcpy(out,s,c); out[c]='\0'; }
+                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap){j->depth--;return -1;} memcpy(out,s,c); out[c]='\0'; }
                 result=1;
             } else if(j->p<j->end&&(*j->p=='-'||(*j->p>='0'&&*j->p<='9'))){
                 const char *s=j->p; if(!skip_value(j)){j->depth--;return -1;}
-                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap)c=cap-1; memcpy(out,s,c); out[c]='\0'; }
+                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap){j->depth--;return -1;} memcpy(out,s,c); out[c]='\0'; }
                 result=1;
             } else if(!skip_value(j)){ j->depth--; return -1; }
         } else if(!skip_value(j)){ j->depth--; return -1; }

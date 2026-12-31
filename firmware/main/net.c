@@ -15,19 +15,17 @@
 #include "freertos/task.h"
 
 #include "flowbot/app.h"
+#include "flowbot/board_es3c28p.h"
 #include "portal.h"
 #include "storage.h"
 #include "transport.h"
 
 static const char *TAG = "net";
 
-#ifndef FB_BACKEND_URL
-#define FB_BACKEND_URL "https://api.flowsynt.com"
-#endif
 #ifndef FB_FIRMWARE_VERSION
 #define FB_FIRMWARE_VERSION "0.2.0-dev"
 #endif
-#define BOARD_NAME "ES3C28P"
+_Static_assert(sizeof(FB_BOARD_NAME) <= FB_CLIENT_LABEL_MAX, "the board's name is too long");
 
 #define EVENTS_MAX 16
 #define STEP_MS 100
@@ -93,8 +91,30 @@ static void save_wifi(void) {
     tell_saved();
 }
 
+/* The client's key belongs to the network's task. This is a copy for others. */
+static portMUX_TYPE s_key_lock = portMUX_INITIALIZER_UNLOCKED;
+static char s_key[FB_CLIENT_KEY_MAX];
+static uint32_t s_key_number;
+
+static void share_key(const char *key) {
+    taskENTER_CRITICAL(&s_key_lock);
+    memset(s_key, 0, sizeof(s_key));
+    if (key) strlcpy(s_key, key, sizeof(s_key));
+    s_key_number++;
+    taskEXIT_CRITICAL(&s_key_lock);
+}
+
+uint32_t fb_net_key(char key[FB_CLIENT_KEY_MAX]) {
+    taskENTER_CRITICAL(&s_key_lock);
+    memcpy(key, s_key, sizeof(s_key));
+    uint32_t number = s_key[0] ? s_key_number : 0;
+    taskEXIT_CRITICAL(&s_key_lock);
+    return number;
+}
+
 static bool save_key(void *ctx, const char *device_id, const char *key) {
     (void)ctx;
+    share_key(key);
     s_key_saved = key ? fb_storage_save(FB_STORAGE_FLOWSYNT, device_id, key)
                       : fb_storage_forget(FB_STORAGE_FLOWSYNT);
     tell_saved();
@@ -278,6 +298,10 @@ static void handle(fb_net_event_t *event) {
         fb_transport_close(NULL);
         fb_client_closed(&s_client, event->http_status, event->close_code, now_ms());
         break;
+    case FB_NET_KEY_REFUSED:
+        /* Not when it was paired again meanwhile. */
+        if (event->key_number == s_key_number) fb_client_key_refused(&s_client);
+        break;
     case FB_NET_FACTORY_RESET:
         end_connection();
         if (!fb_storage_erase()) stop_unsafe();
@@ -359,11 +383,13 @@ void fb_net_start(QueueHandle_t app_events, bool on_screen) {
         .random = random_number,
     };
     /* No battery: its reading is not calibrated (board_drivers.c). */
-    fb_client_init(&s_client, FB_BACKEND_URL, BOARD_NAME, FB_FIRMWARE_VERSION,
+    fb_client_init(&s_client, FB_BACKEND_URL, FB_BOARD_NAME, FB_FIRMWARE_VERSION,
                    &platform, tell_client, NULL);
     char device_id[FB_CLIENT_ID_MAX], key[FB_CLIENT_KEY_MAX];
-    if (fb_storage_load(FB_STORAGE_FLOWSYNT, device_id, sizeof(device_id), key, sizeof(key)))
+    if (fb_storage_load(FB_STORAGE_FLOWSYNT, device_id, sizeof(device_id), key, sizeof(key))) {
         fb_client_restore(&s_client, device_id, key);
+        share_key(key);
+    }
 
     char ssid[FB_WIFI_SSID_MAX], password[FB_WIFI_PASSWORD_MAX];
     bool known = fb_storage_load(FB_STORAGE_WIFI, ssid, sizeof(ssid), password, sizeof(password));

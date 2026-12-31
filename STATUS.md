@@ -41,6 +41,18 @@ From its log:
 - Starts cleanly: 8 MB octal PSRAM found, touch and audio chips answer.
 - The face shows and moves smoothly, at about 19 pictures a second.
 - It finds the Wi-Fi networks in reach.
+- The microphone records at the right speed and pitch, for up to 60 s, and is
+  off otherwise. Checked with a test tone, not yet by listening to a person.
+- The microphone button, pressed by a test program: a tap, letting go, sliding
+  left to cancel, sliding up to lock it, and then sending and cancelling.
+  Holding it, or the screen while it is locked, opens no setup. It stays hidden for now:
+  FlowSynt does not yet say that speaking is on.
+- Sending a recording, only to a test server on a computer in the same Wi-Fi,
+  with a made-up key: complete, with its age, and the right words for each
+  answer tried, for a broken connection, for no connection, and for no answer
+  within 125 s. An early answer stops the sending. The face keeps moving
+  meanwhile. When the server answers early and closes at once, that answer
+  can be lost; the screen then says to look in FlowSynt.
 
 Seen by the owner, with the real FlowSynt:
 
@@ -59,6 +71,7 @@ Seen by the owner, with the real FlowSynt:
 
 A short list — see `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`:
 
+- ⬜ Speaking with the real FlowSynt, once it is released there.
 - ⬜ Restart the device and confirm it rejoins Wi-Fi and FlowSynt by itself.
 - ⬜ A wrong Wi-Fi password and a wrong pairing code, then recovery.
 - ⬜ Factory reset, and confirming nothing is left behind.
@@ -70,8 +83,8 @@ A short list — see `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`:
 - **Credentials are stored unencrypted for now** — the Wi-Fi password and the
   device key can be read from a copy of the flash by whoever holds the board.
   This is a deliberate choice for now: nothing in the chip is changed for
-  good. The key can only show the FlowBot's state, and removing the device
-  in FlowSynt ends it. The Wi-Fi password is the greater loss.
+  good. The key can show the FlowBot's state and, once speaking is on, speak to
+  it; removing the device in FlowSynt ends both. The Wi-Fi password is the greater loss.
 - A replaced key or password can stay readable in the flash for a while;
   a factory reset erases it all.
 - The on-screen Wi-Fi list only shows names made of English letters, digits

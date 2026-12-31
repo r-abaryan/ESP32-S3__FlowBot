@@ -15,6 +15,8 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # it would need a key in the chip's eFuses, which can never be taken out again.
 # The CI job "firmware" fails when the app can program an eFuse.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# transport.c looks for an answer that comes while a recording is still sent.
+CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT=y
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 # (esp_websocket_client 1.9 has no such Kconfig in IDF 5.3.2; default WS
 # protocol is compiled in. Removed dead symbol assignment.)

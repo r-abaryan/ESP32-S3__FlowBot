@@ -13,7 +13,9 @@
 #include "flowbot/device_client.h"
 #include "flowbot/face.h"
 #include "flowbot/provisioning.h"
+#include "flowbot/sent.h"
 #include "flowbot/setup.h"
+#include "flowbot/talk.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +26,9 @@ typedef enum {
     FB_APP_EV_WIFI,       /* wifi, wifi_refused, wifi_name; for its page setup_... */
     FB_APP_EV_NETWORKS,   /* networks, network_count: a search has ended */
     FB_APP_EV_SAVING,     /* saving */
+    FB_APP_EV_MIC_FULL,   /* the recording is as long as it may be */
+    FB_APP_EV_MIC_FAILED,
+    FB_APP_EV_SENT,       /* sent: after each FB_TALK_SEND */
 } fb_app_event_kind_t;
 
 /* Whether the device can keep the Wi-Fi and its key over a restart. */
@@ -44,6 +49,7 @@ typedef struct {
     fb_wifi_network_t networks[FB_WIFI_NETWORKS_MAX];
     int network_count;
     fb_saving_t saving;
+    fb_sent_t sent;
 } fb_app_event_t;
 
 /* What the owner did with the screen. */
@@ -59,7 +65,8 @@ typedef enum {
  * (continuing the same hold after the setup page was asked for). */
 #define FB_APP_FACTORY_RESET_MS 10000
 
-/* "Finished" leaves by itself after this long. What went wrong stays. */
+/* "Finished", and what became of a recording, leave by themselves after this
+ * long. A task that went wrong stays. */
 #define FB_APP_FINISHED_MS 8000
 
 typedef struct {
@@ -84,9 +91,12 @@ typedef struct {
     /* A notice. It stays until the FlowBot does something new or the
      * screen is touched. */
     bool noticed;
+    bool notice_leaves;
     uint32_t noticed_for_ms;
     fb_state_t notice_face;
     char notice[FB_CLIENT_TEXT_MAX];
+
+    fb_talk_t talk;
 
     bool touched;
     bool held; /* this touch has already opened the page */
@@ -103,6 +113,10 @@ void fb_app_init(fb_app_t *app, const fb_config_t *config);
 void fb_app_use_screen_setup(fb_app_t *app);
 void fb_app_handle(fb_app_t *app, const fb_app_event_t *event);
 fb_gesture_t fb_app_touch(fb_app_t *app, bool pressed, uint64_t now_ms);
+/* The same on a screen that may show the microphone button (app->talk, once
+ * fb_talk_place() has put it there). A touch that begins on the button is its
+ * own: holding it opens no setup and erases nothing. */
+fb_gesture_t fb_app_touch_at(fb_app_t *app, bool pressed, int x, int y, uint64_t now_ms);
 /* Moves the face on by dt_ms. */
 void fb_app_animate(fb_app_t *app, uint32_t dt_ms);
 

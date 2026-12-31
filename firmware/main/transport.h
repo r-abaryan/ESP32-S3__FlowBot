@@ -11,8 +11,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "flowbot/sent.h"
+
 bool fb_transport_post(void *ctx, const char *url, const char *key,
                        const char *body, int *status, char *answer, size_t answer_cap);
+/* Sends a recording, once, with its age since started_us (esp_timer_get_time).
+ * Waits for the answer, for up to two minutes. */
+fb_sent_t fb_transport_voice(const char *url, const char *key, const void *wav,
+                             size_t length, int64_t started_us);
 bool fb_transport_open(void *ctx, const char *url, const char *key);
 void fb_transport_close(void *ctx);
 bool fb_transport_send(void *ctx, const char *text);

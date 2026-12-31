@@ -10,6 +10,10 @@
 #include "esp_http_client.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_transport.h"
+#include "esp_transport_ssl.h"
+#include "esp_transport_tcp.h"
 #include "esp_websocket_client.h"
 
 #include "flowbot/ws_reasm.h"
@@ -24,6 +28,11 @@
 static const char *TAG = "transport";
 
 #define NETWORK_TIMEOUT_MS 10000
+/* FlowSynt has 120 seconds from when a recording begins to arrive, for all of
+ * it. A bit longer, so that its own answer comes first. */
+#define VOICE_TIMEOUT_MS 125000
+#define VOICE_STALLED_MS 30000 /* nothing could be sent for so long */
+#define VOICE_PIECE 4096
 /* FlowSynt answers a ping at once, also while the FlowBot sleeps. Three that
  * stay without an answer mean that the connection is dead. */
 #define PING_SECONDS 10
@@ -82,6 +91,97 @@ bool fb_transport_post(void *ctx, const char *url, const char *key,
     bool answered = exchange(http, key, body, status, answer, answer_cap);
     esp_http_client_cleanup(http);
     return answered;
+}
+
+/* -- A recording -- */
+
+typedef struct {
+    int64_t started_us, connected_us;
+} voice_t;
+
+/* The age has to include the wait for the connection, so it is taken when that
+ * is open, right before the headers are sent. */
+static esp_err_t voice_event(esp_http_client_event_t *event) {
+    voice_t *voice = event->user_data;
+    if (event->event_id != HTTP_EVENT_ON_CONNECTED) return ESP_OK;
+    voice->connected_us = esp_timer_get_time();
+    char age[24];
+    snprintf(age, sizeof(age), "%lld", (voice->connected_us - voice->started_us) / 1000);
+    return esp_http_client_set_header(event->client, "X-Recording-Age-Ms", age);
+}
+
+static int voice_time_left(const voice_t *voice, int longest_ms) {
+    int left = VOICE_TIMEOUT_MS - (int)((esp_timer_get_time() - voice->connected_us) / 1000);
+    if (left > longest_ms) left = longest_ms;
+    return left > 1 ? left : 1;
+}
+
+/* FlowSynt may answer before it has everything, for example that speaking is
+ * off. Then the rest is not sent. */
+static void send_voice(esp_http_client_handle_t http, esp_transport_handle_t wire,
+                       const voice_t *voice, const char *wav, int length) {
+    for (int sent = 0; sent < length;) {
+        if (esp_transport_poll_read(wire, 0) != 0) return;
+        int piece = length - sent < VOICE_PIECE ? length - sent : VOICE_PIECE;
+        esp_http_client_set_timeout_ms(http, voice_time_left(voice, VOICE_STALLED_MS));
+        if (esp_http_client_write(http, wav + sent, piece) != piece) {
+            ESP_LOGW(TAG, "recording: ended after %d of %d bytes", sent, length);
+            /* An answer may still have come. */
+            esp_http_client_set_timeout_ms(http, voice_time_left(voice, 1000));
+            return;
+        }
+        sent += piece;
+    }
+    esp_http_client_set_timeout_ms(http, voice_time_left(voice, VOICE_TIMEOUT_MS));
+}
+
+static fb_sent_t exchange_voice(esp_http_client_handle_t http, esp_transport_handle_t wire,
+                                const voice_t *voice, const char *key,
+                                const void *wav, int length) {
+    char bearer[8 + FB_CLIENT_KEY_MAX], answer[256];
+    snprintf(bearer, sizeof(bearer), "Bearer %s", key);
+    esp_err_t ready = esp_http_client_set_header(http, "Authorization", bearer);
+    memset(bearer, 0, sizeof(bearer));
+    if (ready != ESP_OK ||
+        esp_http_client_set_header(http, "Content-Type", "audio/wav") != ESP_OK)
+        return FB_SENT_NOT_CONNECTED;
+    if (esp_http_client_open(http, length) != ESP_OK)
+        return voice->connected_us ? FB_SENT_NO_ANSWER : FB_SENT_NOT_CONNECTED;
+    send_voice(http, wire, voice, wav, length);
+    if (esp_http_client_fetch_headers(http) < 0) return FB_SENT_NO_ANSWER;
+    int status = esp_http_client_get_status_code(http);
+    int read = esp_http_client_read_response(http, answer, sizeof(answer) - 1);
+    answer[read > 0 ? read : 0] = '\0';
+    ESP_LOGI(TAG, "recording: answer %d", status);
+    return fb_sent_from_answer(status, answer);
+}
+
+fb_sent_t fb_transport_voice(const char *url, const char *key, const void *wav,
+                             size_t length, int64_t started_us) {
+    if (!allowed(url, "https://")) return FB_SENT_NOT_CONNECTED;
+    bool secure = strncmp(url, "https://", 8) == 0;
+    /* Made here, to be able to look for an answer while sending. */
+    esp_transport_handle_t wire = secure ? esp_transport_ssl_init() : esp_transport_tcp_init();
+    if (!wire) return FB_SENT_NOT_CONNECTED;
+    if (secure) esp_transport_ssl_crt_bundle_attach(wire, esp_crt_bundle_attach);
+    voice_t voice = {.started_us = started_us};
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = NETWORK_TIMEOUT_MS,
+        .transport = wire,
+        .disable_auto_redirect = true, /* the key is for this address only */
+        .event_handler = voice_event,
+        .user_data = &voice,
+    };
+    esp_http_client_handle_t http = esp_http_client_init(&config);
+    fb_sent_t sent = FB_SENT_NOT_CONNECTED;
+    if (http) {
+        sent = exchange_voice(http, wire, &voice, key, wav, (int)length);
+        esp_http_client_cleanup(http);
+    }
+    esp_transport_destroy(wire); /* the client leaves it to us */
+    return sent;
 }
 
 /* -- The WebSocket. s_ws belongs to the network task. While a connection

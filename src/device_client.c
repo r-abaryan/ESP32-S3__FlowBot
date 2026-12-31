@@ -2,6 +2,7 @@
 #include "flowbot/device_client.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "flowbot/json_min.h"
@@ -216,15 +217,27 @@ void fb_client_opened(fb_client_t *client, uint64_t now_ms) {
     client->hello_at_ms = now_ms;
 }
 
+static void removed(fb_client_t *client) {
+    forget_key(client);
+    retry_now(client);
+    tell_link(client, FB_LINK_UNPAIRED, FB_UNPAIRED_REMOVED, "");
+}
+
+void fb_client_key_refused(fb_client_t *client) {
+    if (!client->key[0]) return;
+    if (client->connection) client->platform.close(client->platform.ctx);
+    client->connection = false;
+    client->hello_sent = false;
+    removed(client);
+}
+
 void fb_client_closed(fb_client_t *client, int http_status, int close_code,
                       uint64_t now_ms) {
     if (!client->connection) return;
     client->connection = false;
     client->hello_sent = false;
     if (http_status == FB_HTTP_NOT_PAIRED || close_code == FB_CLOSE_REMOVED) {
-        forget_key(client);
-        retry_now(client);
-        tell_link(client, FB_LINK_UNPAIRED, FB_UNPAIRED_REMOVED, "");
+        removed(client);
         return;
     }
     /* Only a connection that lasted counts as good: otherwise one that is
@@ -272,6 +285,17 @@ static void received_notice(fb_client_t *client, const char *message) {
     tell(client, &event);
 }
 
+static void received_voice(fb_client_t *client, const char *message) {
+    char seconds[8];
+    if (client->link != FB_LINK_ONLINE ||
+        !fb_json_get(message, "max_seconds", seconds, sizeof(seconds)) ||
+        !seconds[0] || strspn(seconds, "0123456789") != strlen(seconds))
+        return;
+    fb_client_event_t event = {.kind = FB_CLIENT_EV_VOICE};
+    event.max_seconds = (uint32_t)strtoul(seconds, NULL, 10);
+    tell(client, &event);
+}
+
 void fb_client_received(fb_client_t *client, const char *message,
                         uint64_t now_ms) {
     char version[8], type[32];
@@ -302,6 +326,8 @@ void fb_client_received(fb_client_t *client, const char *message,
         received_state(client, message);
     } else if (strcmp(type, FB_MSG_NOTIFICATION) == 0) {
         received_notice(client, message);
+    } else if (strcmp(type, FB_MSG_VOICE) == 0) {
+        received_voice(client, message);
     } else if (strcmp(type, FB_MSG_ERROR) == 0) {
         client->refused++;
     }

@@ -202,6 +202,60 @@ static bool audio_interrupt(void *ctx) {
     return false; /* playback queue owned by audio task (TODO on bring-up) */
 }
 
+/* --- Microphone: ES8311 --- */
+static bool codec_write(uint8_t reg, uint8_t value) {
+    const uint8_t b[2] = {reg, value};
+    return i2c_master_transmit(g_board->codec, b, sizeof(b), 100) == ESP_OK;
+}
+
+static bool codec_off(void) {
+    return codec_write(0x0E, 0xFF) && /* converter and microphone amplifier */
+           codec_write(0x14, 0x00) && /* no microphone chosen */
+           codec_write(0x0D, 0xFC) && /* the rest of the analog part */
+           codec_write(0x01, 0x00) && /* clocks */
+           codec_write(0x00, 0x1F);   /* held in reset */
+}
+
+bool fb_board_mic_start(fb_board_t *board) {
+    /* From Espressif's es8311 driver, which uses the older I2C driver:
+     * THIRD_PARTY_NOTICES.md. Only the microphone's half is switched on. */
+    static const uint8_t setup[][2] = {
+        {0x00, 0x00}, {0x00, 0x80},               /* out of reset, on, follows our clock */
+        {0x01, 0x3F},                             /* clocks on, from the MCLK pin */
+        {0x02, 0x00}, {0x03, 0x10}, {0x04, 0x10}, /* for MCLK = 256 x 16 kHz */
+        {0x05, 0x00}, {0x06, 0x03}, {0x07, 0x00}, {0x08, 0xFF},
+        {0x0A, 0x0C},                             /* I2S format, 16 bit */
+        {0x0D, 0x01}, {0x0E, 0x02},               /* analog part and converter on */
+        {0x14, 0x10 | FB_BOARD_MIC_GAIN_ANALOG},
+        {0x16, FB_BOARD_MIC_GAIN_DIGITAL},
+        {0x17, 0xBF},                             /* volume 0 dB */
+        {0x1C, 0x6A},                             /* takes out the constant part */
+    };
+    if (!board->audio_ok || board->mic_on) return false;
+    board->mic_on = true;
+    /* The sending half makes the clocks for both. The receiving half starts
+     * last, or the recording would begin with the noise of the start. */
+    bool ok = i2s_channel_enable(board->i2s_tx) == ESP_OK && codec_write(0x00, 0x1F);
+    if (ok) vTaskDelay(pdMS_TO_TICKS(20));
+    for (size_t i = 0; ok && i < sizeof(setup) / sizeof(setup[0]); i++)
+        ok = codec_write(setup[i][0], setup[i][1]);
+    ok = ok && i2s_channel_enable(board->i2s_chan) == ESP_OK;
+    if (!ok) {
+        ESP_LOGW(TAG, "microphone did not start");
+        fb_board_mic_stop(board);
+    }
+    return ok;
+}
+
+void fb_board_mic_stop(fb_board_t *board) {
+    if (!board->mic_on) return;
+    if (!codec_off()) ESP_LOGW(TAG, "microphone did not answer when switched off");
+    /* One that did not start yet only answers that it is off. */
+    i2s_channel_disable(board->i2s_chan);
+    i2s_channel_disable(board->i2s_tx);
+    board->mic_on = false;
+}
+
 /* --- HAL power (battery ADC, provisional divider unknown) --- */
 static adc_oneshot_unit_handle_t g_adc = NULL;
 static fb_hal_result_t batt_pct(void *ctx, int *out) {
@@ -238,7 +292,7 @@ void fb_board_init_es3c28p(fb_board_t *board) {
                                         (1ULL << FB_PIN_AUDIO_AMP_ENABLE),
                         .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);
-    gpio_set_level(FB_PIN_AUDIO_AMP_ENABLE, 0); /* amp enable is low-active */
+    gpio_set_level(FB_PIN_AUDIO_AMP_ENABLE, 1); /* low = on; nothing plays yet */
 
     /* SPI bus for the panel. */
     spi_bus_config_t bus = {.mosi_io_num = FB_PIN_LCD_MOSI,
@@ -306,13 +360,15 @@ void fb_board_init_es3c28p(fb_board_t *board) {
             if (i2c_master_transmit_receive(cdev, &reg, 1, &v, 1, 100) ==
                 ESP_OK) {
                 board->codec_seen = true;
-                ESP_LOGI(TAG, "codec probe answered at 0x18 (UNVERIFIED)");
+                board->codec = cdev;
+                ESP_LOGI(TAG, "codec answered at 0x18");
+            } else {
+                i2c_master_bus_rm_device(cdev);
             }
-            i2c_master_bus_rm_device(cdev);
         }
     }
 
-    /* I2S std mode (TX+RX), 16 kHz mono provisional. */
+    /* 16 kHz mono in the I2S format. Runs only while the microphone is on. */
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(
         I2S_NUM_0, I2S_ROLE_MASTER);
     i2s_chan_handle_t chan = NULL, tx_chan = NULL;
@@ -320,8 +376,8 @@ void fb_board_init_es3c28p(fb_board_t *board) {
     if (e == ESP_OK) {
         i2s_std_config_t std_cfg = {
             .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000),
-            .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_SLOT_MODE_MONO,
-                                                        I2S_DATA_BIT_WIDTH_16BIT),
+            .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                            I2S_SLOT_MODE_MONO),
             .gpio_cfg = {.mclk = FB_PIN_I2S_MCLK,
                          .bclk = FB_PIN_I2S_BCLK,
                          .ws = FB_PIN_I2S_WS,
@@ -331,14 +387,14 @@ void fb_board_init_es3c28p(fb_board_t *board) {
                                           .bclk_inv = false,
                                           .ws_inv = false}}};
         e = i2s_channel_init_std_mode(tx_chan, &std_cfg);
+        /* The chip sends the same sound left and right. */
+        std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
         if (e == ESP_OK) e = i2s_channel_init_std_mode(chan, &std_cfg);
     }
-    if (e == ESP_OK) e = i2s_channel_enable(tx_chan);
-    if (e == ESP_OK) e = i2s_channel_enable(chan);
-    board->audio_ok = (e == ESP_OK);
+    board->audio_ok = (e == ESP_OK) && board->codec_seen;
     board->i2s_chan = chan;
     board->i2s_tx = tx_chan;
-    ESP_LOGI(TAG, "I2S init %s (UNVERIFIED)", board->audio_ok ? "ok" : "FAILED");
+    ESP_LOGI(TAG, "microphone %s", board->audio_ok ? "ok" : "FAILED");
 
     /* Battery ADC unit (divider uncalibrated). */
     adc_oneshot_unit_init_cfg_t adc_cfg = {.unit_id = ADC_UNIT_1};

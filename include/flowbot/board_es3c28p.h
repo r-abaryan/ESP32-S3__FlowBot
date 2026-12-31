@@ -14,6 +14,10 @@
 #ifndef FLOWBOT_BOARD_ES3C28P_H
 #define FLOWBOT_BOARD_ES3C28P_H
 
+/* What the device tells FlowSynt that it is: the board, with its chip. 1 to
+ * 40 printable ASCII characters, without " and \. */
+#define FB_BOARD_NAME "ES3C28P (ESP32-S3)"
+
 /* SoC / memory (vendor: ESP32-S3 N16R8) */
 #define FB_BOARD_SOC "ESP32-S3"
 #define FB_BOARD_FLASH_MB 16
@@ -50,6 +54,9 @@
 #define FB_PIN_TOUCH_RST  18
 #define FB_PIN_TOUCH_INT  17
 #define FB_PIN_AUDIO_AMP_ENABLE 1 /* IO1: low level enable (vendor) */
+/* ES8311 gains: analog 0-10 in steps of 3 dB, digital 0-7 in steps of 6 dB. */
+#define FB_BOARD_MIC_GAIN_ANALOG 10
+#define FB_BOARD_MIC_GAIN_DIGITAL 5
 #define FB_PIN_I2S_MCLK   4
 #define FB_PIN_I2S_BCLK   5
 #define FB_PIN_I2S_DOUT   8

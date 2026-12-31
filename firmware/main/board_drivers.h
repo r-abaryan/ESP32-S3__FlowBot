@@ -26,6 +26,8 @@ typedef struct {
     bool codec_seen;   /* ES8311 I2C probe answered */
     void *spi_dev;
     void *i2c_bus;
+    void *codec;       /* its I2C device handle */
+    bool mic_on;
     void *i2s_chan;   /* RX handle */
     void *i2s_tx;     /* TX handle */
 } fb_board_t;
@@ -33,6 +35,11 @@ typedef struct {
 /* Initialise buses + devices; fills board->hal. Always returns OK;
  * per-device success is in the *_ok flags (log them). */
 void fb_board_init_es3c28p(fb_board_t *board);
+
+/* Switches the microphone on or off. In between, hal.audio.read_pcm gives its
+ * sound. False: it is on already, or does not answer and is off. */
+bool fb_board_mic_start(fb_board_t *board);
+void fb_board_mic_stop(fb_board_t *board);
 
 /* Sends one RGB565 area. With `sent` it returns while the area is on its way
  * and calls that, from the SPI interrupt, when `pixels` can be used again;
