@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What the board saves (firmware/main/storage.c), on an emulated chip.
 
-A real chip's key slot can be tried once. The emulator keeps the flash and the
-slots in two files, so each check starts with a new board.
+The emulator keeps the flash and the chip's key slots in two files, so each
+test starts with a new board and can be cut off at any moment.
 
 Needs ESP-IDF v5.3 and Espressif's QEMU (github.com/espressif/qemu). Run:
   cd tests/storage_on_chip && idf.py set-target esp32s3 && idf.py build
@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 from device_peer import check, finish
 
@@ -26,6 +27,7 @@ SECTOR = 4096
 WIFI = ("HomeNetwork", "wifi-password-31415")
 KEY = ("device-2718281828", "flowsynt-key-1618033988")
 EARLIER = ("earlier-network-1414", "earlier-password-1732")
+OLD_KEY = ("device-5772156649", "flowsynt-key-4142135623")
 
 
 def program(build):
@@ -77,9 +79,9 @@ class Board:
         flash[STORAGE] = storage
         self.write(self.flash_file, flash)
 
-    def run(self, *lines, cut=False):
+    def run(self, *lines, cut_after=None):
         """Starts the board, types the lines and switches it off. The answers.
-        With cut, the board is killed while a "cut" save is in flight."""
+        With cut_after, the power is cut that many seconds after the last."""
         chip = subprocess.Popen(
             [QEMU, "-M", "esp32s3", "-display", "none", "-monitor", "none", "-serial", "stdio",
              "-drive", f"file={self.flash_file},if=mtd,format=raw",
@@ -104,12 +106,9 @@ class Board:
             for line in lines:
                 chip.stdin.write(line.encode() + b"\n")
                 chip.stdin.flush()
-                if cut and line == "cut":
-                    said.get(timeout=20)  # "= saving"
-                    time.sleep(0.02)
-                    chip.kill(); chip.wait()
-                    return []
                 answers.append(said.get(timeout=20))
+            if cut_after is not None:
+                time.sleep(cut_after)
             return answers
         except queue.Empty:
             print("\n".join(log[-30:]))
@@ -123,125 +122,78 @@ def save(name, values):
     return f"save {name} {values[0]} {values[1]}"
 
 
-def readable(flash):
-    return [value for value in WIFI + KEY + EARLIER if value.encode() in flash]
+def shown(flash):
+    return [value for value in WIFI + EARLIER + KEY + OLD_KEY if value.encode() in flash]
 
 
-def test_interrupted(board, _installed):
-    if SECURED:
-        board.run("open", "make", save("wifi", EARLIER))
-    else:
-        board.run("open", save("wifi", EARLIER))
-    earlier = " ".join(EARLIER)
-    check(board.run("open", "load wifi") == ["ready", earlier], "the earlier values are there before the cut")
-    board.run("open", f"cut wifi {WIFI[0]} {WIFI[1]}", cut=True)
-    got = board.run("open", "load wifi")
-    check(got in (["ready", earlier], ["ready", " ".join(WIFI)]),
-          f"after the cut one whole pair survives: {got}")
-    # A plain replacement still works afterwards.
-    check(board.run("open", save("wifi", WIFI), "load wifi") == ["ready", " ".join(WIFI)],
-          "and a later save completes normally")
-
-
-def test_clear(board, _installed):
-    if SECURED:
-        board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY))
-    else:
-        board.run("open", save("wifi", WIFI), save("flowsynt", KEY))
-    slots = board.slots
-    check(board.run("open", "clear", "load wifi", "load flowsynt") == ["ready", "yes", "nothing", "nothing"],
-          "factory reset clears what was saved")
-    check(board.slots == slots, "and touches no key slot")
-
-
-def test_new_board(board, _installed):
-    board.run("plain", save("wifi", EARLIER))
-    check(readable(board.flash) == list(EARLIER), "an earlier program left its own, not encrypted")
-    storage, slots = board.storage, board.slots
-    if SECURED:
-        check(board.run("open", save("wifi", WIFI), "load wifi", "open") == ["new", "no", "nothing", "new"],
-              "a new secured board has no key and saves nothing")
-    else:
-        # The standard build saves plainly from the first start, and
-        # makes nothing in the chip. What an earlier program left under
-        # its own names is not ours to read.
-        check(board.run("open", save("wifi", WIFI), "load wifi", "open") == ["ready", "yes", " ".join(WIFI), "ready"],
-              "the standard board saves plainly, with no key")
-    check(board.slots == slots, "starting it writes nothing there and uses no slot")
-
-    if SECURED:
-        check(board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY)) == ["new", "yes", "yes", "yes"],
-              "with the key it saves")
-        check(readable(board.flash) == [], "a copy of the flash shows none of it, nor what was there before")
-        check(board.slots != slots, "the key is in the chip")
-    else:
-        check(board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY)) == ["ready", "no", "yes", "yes"],
-              "the standard build refuses to make a key and saves plainly")
-        check(board.slots == slots, "and no slot is touched")
-
-
-def test_after_that(board, installed):
-    if SECURED:
-        board.run("open", "make", save("wifi", WIFI), save("flowsynt", KEY))
-    else:
-        board.run("open", save("wifi", WIFI), save("flowsynt", KEY))
-    slots, saved = board.slots, board.storage
+def test_saving(board, installed):
+    check(board.run("open", "load wifi", save("wifi", WIFI), save("flowsynt", KEY)) == ["yes", "nothing", "yes", "yes"],
+          "a new board saves")
     both = [" ".join(WIFI), " ".join(KEY)]
-    check(board.run("open", "load wifi", "load flowsynt") == ["ready", *both], "it is all there after a restart")
-    if SECURED:
-        check(board.run("open", "make", "load wifi") == ["ready", "no", both[0]], "a second key is refused and clears nothing")
-
+    check(board.run("open", "load wifi", "load flowsynt") == ["yes", *both], "it is all there after a restart")
+    saved = board.storage
     board.write(board.flash_file, installed)
     board.put(saved)
-    check(board.run("open", "load wifi", "load flowsynt") == ["ready", *both], "and after installing the program again")
-    check(board.run("open", "forget flowsynt", "load flowsynt", "load wifi") == ["ready", "yes", "nothing", both[0]],
-          "the key from FlowSynt can be forgotten alone")
-
-    board.write(board.flash_file, installed)
-    check(board.run("open", "load wifi", save("wifi", WIFI), "load wifi") == ["ready", "nothing", "yes", both[0]],
-          "after erasing everything it saves again")
-    check(board.slots == slots, "all of that with the one key it made")
+    check(board.run("open", "load wifi", "load flowsynt") == ["yes", *both], "and after installing the program again")
 
 
-def test_taken_slot(board, _installed):
-    check(board.run("take") == ["yes"], "another program takes the slot")
-    storage, slots = board.storage, board.slots
-    check(board.run("open", "make", save("wifi", WIFI)) == ["failed", "no", "no"], "then nothing can be saved")
-    check(board.storage == storage and board.slots == slots, "and nothing is written, in no other slot either")
+def test_forgetting(board, _installed):
+    """Paired, paired again, then removed: neither key may come back."""
+    check(board.run("open", save("flowsynt", OLD_KEY), save("flowsynt", KEY), save("wifi", WIFI), "load flowsynt")
+          == ["yes", "yes", "yes", "yes", " ".join(KEY)], "a new key takes the place of the old one")
+    check(board.run("open", "forget flowsynt", "load flowsynt") == ["yes", "yes", "nothing"], "it can be forgotten")
+    check(board.run("open", "load flowsynt", "load wifi") == ["yes", "nothing", " ".join(WIFI)],
+          "after a restart no key is back, and the Wi-Fi is still there")
+    check(board.run("open", "forget flowsynt") == ["yes", "yes"], "forgetting nothing is no failure")
+
+
+def test_factory_reset(board, _installed):
+    board.run("open", save("wifi", EARLIER), save("wifi", WIFI), save("flowsynt", KEY))
+    check(shown(board.flash) != [], "a copy of the flash shows what is saved: it is not encrypted")
+    check(board.run("open", "erase") == ["yes", "yes"], "it can be erased")
+    check(shown(board.flash) == [], "then a copy of the flash shows none of it")
+    check(board.run("open", "load wifi", "load flowsynt", save("wifi", WIFI), "load wifi")
+          == ["yes", "nothing", "nothing", "yes", " ".join(WIFI)], "and the board can be set up again")
+
+
+def test_power_cuts(board, _installed):
+    pairs = [" ".join(EARLIER), " ".join(WIFI)]
+    board.run("open", save("wifi", EARLIER))
+    found, busy = [], True
+    for cut in range(12):
+        before = board.storage
+        board.run("open", f"churn wifi {' '.join(WIFI)} {' '.join(EARLIER)}", cut_after=0.05 + 0.037 * cut)
+        busy = busy and board.storage != before
+        found += board.run("open", "load wifi")[1:]
+    check(all(pair in pairs for pair in found), f"each of 12 cuts leaves one whole pair: {found}")
+    check(busy, "and each cut came while the board was saving")
 
 
 def test_unreadable(board, _installed):
     """Every page from a later version of ESP-IDF's storage."""
-    if not SECURED:
-        board.run("open", save("wifi", WIFI))
-        header = struct.pack("<IIB", 0xFFFFFFFE, 0, 0xFD) + b"\xff" * 19
-        page = (header + struct.pack("<I", zlib.crc32(header[4:], 0xFFFFFFFF))).ljust(SECTOR, b"\xff")
-        board.put(page * ((STORAGE.stop - STORAGE.start) // SECTOR))
-        got = board.run("open", "load wifi")
-        check(got[0] in ("ready", "failed") and (got[0] == "failed" or got == ["ready", " ".join(WIFI)] or got == ["ready", "nothing"]),
-              f"unreadable plain storage is never served as values: {got}")
-        return
-    board.run("open", "make", save("wifi", WIFI))
     header = struct.pack("<IIB", 0xFFFFFFFE, 0, 0xFD) + b"\xff" * 19
     page = (header + struct.pack("<I", zlib.crc32(header[4:], 0xFFFFFFFF))).ljust(SECTOR, b"\xff")
     board.put(page * ((STORAGE.stop - STORAGE.start) // SECTOR))
-    storage, slots = board.storage, board.slots
-    check(board.run("open", save("wifi", WIFI)) == ["failed", "no"], "storage it cannot read is not used")
-    check(board.storage == storage and board.slots == slots, "nor erased")
+    storage = board.storage
+    check(board.run("open", save("wifi", WIFI), "load wifi") == ["no", "no", "nothing"], "storage it cannot read is not used")
+    check(board.storage == storage, "nor erased")
 
 
-SECURED = bool(os.environ.get("FB_STORAGE_SECURED"))
+def on_new_board(test, fresh):
+    began = time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        board = Board(folder, fresh)
+        slots = board.slots
+        test(board, fresh)
+        check(board.slots == slots, f"{test.__name__}: nothing in the chip's key slots has changed")
+    print(f"{test.__name__}: {time.monotonic() - began:.0f} s")
 
 
 if __name__ == "__main__":
     build, QEMU = sys.argv[1:]
     fresh = program(build)
-    tests = [test_interrupted, test_clear, test_new_board, test_after_that, test_unreadable]
-    if SECURED:
-        tests.append(test_taken_slot)
-    for test in tests:
-        began = time.monotonic()
-        with tempfile.TemporaryDirectory() as folder:
-            test(Board(folder, fresh), fresh)
-        print(f"{test.__name__}: {time.monotonic() - began:.0f} s")
+    tests = [test_saving, test_forgetting, test_factory_reset, test_power_cuts, test_unreadable]
+    with ThreadPoolExecutor(len(tests)) as pool:
+        for running in [pool.submit(on_new_board, test, fresh) for test in tests]:
+            running.result()
     sys.exit(finish("storage_on_chip"))

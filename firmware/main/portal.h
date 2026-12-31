@@ -7,9 +7,8 @@
 
 #include <stdbool.h>
 
-/* Each time with a new password. needs_key: the board has no key of its own
- * (storage.h), so the page asks the owner to agree to it. */
-bool fb_portal_start(bool needs_key);
+/* Each time with a new password. */
+bool fb_portal_start(void);
 void fb_portal_stop(void);
 /* For the screen only: whoever can read it stands in front of the device.
  * Never log the password. */

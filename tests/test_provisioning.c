@@ -46,6 +46,57 @@ static void test_wrong_password(void) {
     CHECK(!wifi.refused, "until the next try");
 }
 
+/* A paired device whose owner types another Wi-Fi. */
+static void try_another(fb_wifi_t *wifi) {
+    fb_wifi_init(wifi, "Home", "secret");
+    fb_wifi_up(wifi);
+    fb_wifi_open_setup(wifi);
+    commands(wifi);
+    fb_wifi_submitted(wifi, "Other", "wrong");
+    commands(wifi);
+}
+static bool has_home(const fb_wifi_t *wifi) {
+    return strcmp(wifi->ssid, "Home") == 0 && strcmp(wifi->password, "secret") == 0 && wifi->proven;
+}
+
+static void test_replacing_a_wifi(void) {
+    fb_wifi_t wifi;
+    try_another(&wifi);
+    for (int i = 0; i < 4; i++) {
+        fb_wifi_down(&wifi);
+        CHECK(strcmp(commands(&wifi), "J") == 0, "the new one is tried, and not saved");
+    }
+    fb_wifi_down(&wifi);
+    CHECK(wifi.state == FB_WIFI_SETUP && wifi.refused && strcmp(commands(&wifi), "O") == 0,
+          "refused, the page opens once and says why");
+    CHECK(has_home(&wifi), "the Wi-Fi that worked is back");
+    fb_wifi_leave_setup(&wifi);
+    CHECK(strcmp(commands(&wifi), "CJ") == 0 && !wifi.refused && has_home(&wifi), "and joined when nobody uses the page");
+    fb_wifi_up(&wifi);
+    CHECK(commands(&wifi)[0] == '\0', "it was saved all along");
+
+    try_another(&wifi);
+    for (int i = 0; i < 5; i++) fb_wifi_down(&wifi);
+    commands(&wifi);
+    fb_wifi_submitted(&wifi, "Other", "still wrong");
+    for (int i = 0; i < 5; i++) fb_wifi_down(&wifi);
+    CHECK(wifi.refused && has_home(&wifi), "it comes back after a second wrong one too");
+
+    try_another(&wifi);
+    fb_wifi_up(&wifi);
+    CHECK(strcmp(commands(&wifi), "S") == 0 && strcmp(wifi.ssid, "Other") == 0, "one that works is saved in its place");
+    for (int i = 0; i < 9; i++) fb_wifi_down(&wifi);
+    CHECK(strcmp(wifi.ssid, "Other") == 0 && !wifi.refused, "and the old one is forgotten");
+
+    try_another(&wifi);
+    fb_wifi_open_setup(&wifi);
+    commands(&wifi);
+    CHECK(fb_wifi_submitted(&wifi, "", "") && strcmp(wifi.ssid, "Other") == 0, "a code alone goes on with the new one");
+    fb_wifi_open_setup(&wifi);
+    fb_wifi_leave_setup(&wifi);
+    CHECK(has_home(&wifi) && wifi.state == FB_WIFI_CONNECTING, "a page left while it was tried goes back to the old one");
+}
+
 static void test_known_wifi(void) {
     fb_wifi_t wifi;
     fb_wifi_init(&wifi, "Home", "secret");
@@ -99,6 +150,7 @@ static void test_long_values(void) {
 int main(void) {
     test_new_device();
     test_wrong_password();
+    test_replacing_a_wifi();
     test_known_wifi();
     test_asked_for_the_page();
     test_long_values();

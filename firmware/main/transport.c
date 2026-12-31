@@ -1,6 +1,7 @@
 /* HTTPS and the WebSocket - see transport.h. */
 #include "transport.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,19 +79,17 @@ bool fb_transport_post(void *ctx, const char *url, const char *body,
     return answered;
 }
 
-/* -- The WebSocket. s_ws belongs to the network task (opened and closed
- * there; its task is waited for before either). The rest belongs to the
- * WebSocket's own task while a connection exists: s_connection is also
- * read there, to mark its events, and s_lost_event is written there and
- * cleared by the network task when it starts a connection, after that
- * task has ended. -- */
+/* -- The WebSocket. s_ws belongs to the network task. While a connection
+ * exists, the message and the close code belong to the WebSocket's own task,
+ * which the network task waits for before it touches them. Both tasks use
+ * the two atomic ones. -- */
 
 static esp_websocket_client_handle_t s_ws;
-static uint32_t s_connection;
+static atomic_uint_least32_t s_connection;
 static fb_ws_reasm_t s_message;
 static char s_message_bytes[FB_WS_REASM_MAX];
 static int s_close_code;
-static bool s_lost_event;
+static atomic_bool s_lost_event;
 
 static bool post(fb_net_event_t *event) {
     event->connection = s_connection;
@@ -108,10 +107,7 @@ static void whole_message(void *ctx, int opcode, const char *data, size_t length
         s_lost_event = true;
         return;
     }
-    if (!post(&event)) {
-        free(event.text);
-        s_lost_event = true;
-    }
+    if (!post(&event)) free(event.text);
 }
 
 static void received(const esp_websocket_event_data_t *data) {
@@ -133,28 +129,17 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     const esp_websocket_event_data_t *event = data;
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
-        if (!post(&(fb_net_event_t){.kind = FB_NET_WS_OPENED})) s_lost_event = true;
+        post(&(fb_net_event_t){.kind = FB_NET_WS_OPENED});
         break;
     case WEBSOCKET_EVENT_DATA:
         received(event);
-        /* A message that did not arrive would leave an old face: a new
-         * connection starts with the state as it is. Keep trying to say
-         * so: the queue may have room by the next frame. */
-        if (s_lost_event)
-            post(&(fb_net_event_t){.kind = FB_NET_WS_CLOSED});
         break;
     case WEBSOCKET_EVENT_FINISH: /* always the last one, however it ended */
-        if (!post(&(fb_net_event_t){
-                .kind = FB_NET_WS_CLOSED,
-                .http_status = event->error_handle.esp_ws_handshake_status_code,
-                .close_code = s_close_code,
-            }))
-            /* Lost, and no frame will follow to say it again: the network
-             * task, which also reads fb_transport_lost(), closes this
-             * connection itself when it finds the flag set. */
-            s_lost_event = true;
-        else
-            s_lost_event = false;
+        post(&(fb_net_event_t){
+            .kind = FB_NET_WS_CLOSED,
+            .http_status = event->error_handle.esp_ws_handshake_status_code,
+            .close_code = s_close_code,
+        });
         break;
     default:
         break;

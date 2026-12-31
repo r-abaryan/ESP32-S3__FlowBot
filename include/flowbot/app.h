@@ -22,17 +22,13 @@ typedef enum {
     FB_APP_EV_CLIENT = 1, /* client: from fb_client_event_cb */
     FB_APP_EV_WIFI,       /* wifi, wifi_refused; for its page setup_... */
     FB_APP_EV_SAVING,     /* saving */
-    FB_APP_EV_CONFIRM_KEY, /* making the chip's key now needs a touch here */
-    FB_APP_EV_CANCEL_CONFIRM, /* that wait ended without the touch */
 } fb_app_event_kind_t;
 
 /* Whether the device can keep the Wi-Fi and its key over a restart. */
 typedef enum {
     FB_SAVING_WORKS = 0,
     FB_SAVING_FAILED, /* one of them was not saved: it works until then */
-    FB_SAVING_UNSAFE, /* they cannot be saved under this build's promise:
-                         the standard build on an encrypted board, or the
-                         secured build on a board that cannot be read */
+    FB_SAVING_UNSAFE, /* the storage cannot be read, and is left as it is */
 } fb_saving_t;
 
 typedef struct {
@@ -49,14 +45,11 @@ typedef struct {
 typedef enum {
     FB_GESTURE_NONE = 0,
     FB_GESTURE_OPEN_SETUP, /* open the Wi-Fi page */
-    FB_GESTURE_CONFIRM_KEY, /* held long enough: make the chip's key */
-    FB_GESTURE_FACTORY_RESET, /* held very long: forget this board's secrets */
+    FB_GESTURE_FACTORY_RESET, /* held very long: erase what the board saved */
 } fb_gesture_t;
 
 /* Holding the screen this long asks for the Wi-Fi page. */
 #define FB_APP_HOLD_MS 5000
-/* A key confirmation has to be a deliberate hold of this long. */
-#define FB_APP_KEY_CONFIRM_MS 3000
 /* Holding past the setup hold, this long, forgets what the board saved
  * (continuing the same hold after the setup page was asked for). */
 #define FB_APP_FACTORY_RESET_MS 10000
@@ -79,7 +72,6 @@ typedef struct {
     fb_state_t notice_face;
     char notice[FB_CLIENT_TEXT_MAX];
 
-    bool confirm_key; /* a hold on the screen is needed to make the key */
     bool touched;
     bool held; /* this touch has already opened the page */
     bool reset_done; /* this touch has already asked to forget */

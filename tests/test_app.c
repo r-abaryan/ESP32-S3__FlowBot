@@ -119,28 +119,6 @@ static void test_touch(void) {
     CHECK(fb_app_touch(&app, false, 60001) == FB_GESTURE_NONE, "and is no press");
 }
 
-static void test_confirm_key(void) {
-    online();
-    state(FB_STATE_IDLE, "Ready");
-    fb_app_handle(&app, &(fb_app_event_t){.kind = FB_APP_EV_CONFIRM_KEY});
-    CHECK(fb_face_state(&app.face) == FB_STATE_APPROVAL, "being asked for the key's hold is shown");
-    /* A short touch, or letting go early, confirms nothing. */
-    CHECK(fb_app_touch(&app, true, 1000) == FB_GESTURE_NONE, "the finger goes down");
-    CHECK(fb_app_touch(&app, true, 3999) == FB_GESTURE_NONE, "just under three seconds is nothing");
-    CHECK(fb_app_touch(&app, false, 4000) == FB_GESTURE_NONE, "letting go early is nothing");
-    /* A deliberate three-second hold confirms, just once. */
-    CHECK(fb_app_touch(&app, true, 10000) == FB_GESTURE_NONE, "down again");
-    CHECK(fb_app_touch(&app, true, 12999) == FB_GESTURE_NONE, "still holding");
-    CHECK(fb_app_touch(&app, true, 13000) == FB_GESTURE_CONFIRM_KEY, "three seconds confirms");
-    CHECK(fb_app_touch(&app, true, 20000) == FB_GESTURE_NONE, "and not twice");
-    CHECK(fb_app_touch(&app, false, 20001) == FB_GESTURE_NONE, "letting go after is nothing");
-    /* The wait ending without a hold clears the asking. */
-    fb_app_handle(&app, &(fb_app_event_t){.kind = FB_APP_EV_CONFIRM_KEY});
-    CHECK(fb_face_state(&app.face) == FB_STATE_APPROVAL, "asked again");
-    fb_app_handle(&app, &(fb_app_event_t){.kind = FB_APP_EV_CANCEL_CONFIRM});
-    CHECK(fb_face_state(&app.face) != FB_STATE_APPROVAL, "the asking is gone");
-}
-
 static void test_saving(void) {
     static const char stopped[] = "This board cannot save safely";
     static const char guide[] = "It has stopped. The guide says what to do.";
@@ -172,7 +150,6 @@ int main(void) {
     test_face();
     test_notices();
     test_touch();
-    test_confirm_key();
     test_saving();
     return finish("app");
 }

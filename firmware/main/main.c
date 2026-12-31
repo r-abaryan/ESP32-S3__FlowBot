@@ -37,16 +37,6 @@ static fb_app_t s_app;
 static fb_lvgl_view_t s_view;
 static QueueHandle_t s_app_events;
 
-/* Told by the network task that a touch is needed before the chip's key
- * may be made. Putting FB_APP_EV_CONFIRM_KEY on this task's queue shows
- * the asking at once; the held screen then answers the network task as
- * FB_NET_CONFIRM_KEY (read_touch), and nothing is burned before that. */
-static void ask_confirm(void *ctx) {
-    (void)ctx;
-    fb_app_event_t event = {.kind = FB_APP_EV_CONFIRM_KEY};
-    xQueueSend(s_app_events, &event, portMAX_DELAY);
-}
-
 /* -- The display -- */
 
 static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels) {
@@ -102,9 +92,6 @@ static void read_touch(uint64_t now_ms) {
     case FB_GESTURE_OPEN_SETUP:
         fb_net_post(&(fb_net_event_t){.kind = FB_NET_OPEN_SETUP});
         break;
-    case FB_GESTURE_CONFIRM_KEY:
-        fb_net_post(&(fb_net_event_t){.kind = FB_NET_CONFIRM_KEY});
-        break;
     case FB_GESTURE_FACTORY_RESET:
         fb_net_post(&(fb_net_event_t){.kind = FB_NET_FACTORY_RESET});
         break;
@@ -147,6 +134,6 @@ void app_main(void) {
     bool display = start_display();
     if (!display) ESP_LOGE(TAG, "no memory for the display: running without it");
 
-    fb_net_start(s_app_events, ask_confirm, NULL);
+    fb_net_start(s_app_events);
     xTaskCreatePinnedToCore(display_task, "display", 8192, display ? &s_view : NULL, 5, NULL, 1);
 }
