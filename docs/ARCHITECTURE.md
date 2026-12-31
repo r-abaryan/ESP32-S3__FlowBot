@@ -16,7 +16,7 @@ The desktop simulator and the ESP32-S3 firmware compile the same
                                    |  desktop: RGB888 soft fb    |  (render.c)
                                    |  device:  LVGL view         |  (lvgl_view.c, guarded)
                                    +-----------------------------+
-  touch     ──> app.c: "open the setup page", or the key confirmation
+  touch     ──> app.c: "open the setup page", or "erase what is saved"
   HTTPS/WS  ──> transport ──> device_client.c ──> app.c: face and text
 ```
 
@@ -54,11 +54,12 @@ The network is not part of `hal.h`: `fb_client_platform_t` in `device_client.h` 
 
 - Pairing gives the device one key. It can only show the FlowBot's state, and it works until the owner removes the device (`docs/API.md`). The 15-minute pairing code and that persistent key are separate credentials.
 - The key goes in a header, over TLS with ESP-IDF's list of certificate authorities. An address that is not encrypted is refused (a build flag exists only for the localhost stand-in).
-- **Standard build (default, `firmware-standard`):** credentials in plain NVS — unencrypted at rest, disclosed in the README. This build contains no eFuse-programming code at all (`FB_STORAGE_SECURED` unset; CI checks the app for eFuse symbols), makes no slot and never downgrades an encrypted board to plaintext (it refuses storage it cannot read as its own).
-- **Secured build (`firmware-secured`, opt-in):** ESP-IDF NVS encryption, HMAC scheme, slot 5 only. The key is made only after web consent on the setup page **and** a deliberate 3-second hold of the screen within a 30-second window (`firmware/main/net.c` waits; `main.c` owns the touch). No hold, no burn; the page can be sent again. The firmware never consumes another slot automatically. Read protection of the key on real silicon is **not yet verified** — that is a first-boot check (`espefuse.py summary`), and production provisioning (Secure Boot, flash encryption) stays a separate milestone.
-- **Saving is recoverable in both builds** (`firmware/main/storage.c`): a pair is written to the unused generation, read back, and only then named; a power cut keeps one whole pair, never neither.
+- **What the board saves is plain NVS**, readable by whoever holds the board. The owner chose this on 2026-12-31: a key in the chip would use up one of its slots for good. The firmware contains nothing that can program an eFuse, and CI fails if the app does.
+- **Saving survives a power cut** (`firmware/main/storage.c`): two values that belong together are one text, and NVS writes the new one before it gives up the old one. ESP-IDF 5.3.2 does not keep that promise for blobs.
+- **A new Wi-Fi replaces the old one only once it works.** One that is refused is dropped, and the screen says so.
+- **Events that do not fit in the queue** end the connection they belong to. The next one starts with the state as it is.
 - **Setup portal isolation:** the AP is in AP-only mode while the page is open, and the page additionally refuses any request that did not arrive at the board's own address (fail-closed), so the home network cannot reach it in AP+STA.
-- **Factory reset:** hold the screen ten seconds — the net task clears both saved spaces and restarts into setup. No eFuse is touched.
+- **Factory reset:** hold the screen for ten seconds. The save space is erased, not only marked as free, so a copy of the flash shows none of it.
 - The device never approves anything; it only shows that a decision waits.
 ## Customisation
 

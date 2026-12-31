@@ -29,8 +29,8 @@
 
 ## 5. Security & reliability
 - [x] One key per device, sent only over TLS, forgotten when the owner removes the device
-- [x] Two storage builds, tested on an emulated chip in CI: standard (plain NVS, default, no eFuse programming) and secured (encrypted with a key inside the chip, opt-in, needs page consent **and** a 3-second hold)
-- [ ] Decide about Secure Boot and flash encryption, before anyone else gets a device. They also stop programs of someone else, and neither can be undone
+- [x] Decided: what the board saves is not encrypted, and nothing in the chip is changed for good. That rules out NVS encryption with a key in the chip, Secure Boot and flash encryption
+- [x] Saving survives a power cut, and a factory reset erases everything, tested on an emulated chip in CI
 - [x] Trying again with growing, partly random waits
 - [ ] Updates over the air (the flash has room for two versions)
 

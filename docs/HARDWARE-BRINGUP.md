@@ -68,7 +68,7 @@ Tick per `board_es3c28p.h` (all **[D]** until here):
        timing measured (full 153,600B frame ____ ms; target ≥30 FPS)
 3. [ ] LVGL view enabled (`FB_HAVE_LVGL`, pinned LVGL ____): face
        glyphs on glass, blink + all 7 states stepped by log command
-4. [ ] Touch HAL (FT6336G): the button strip tapped on glass for 60 s
+4. [ ] Touch HAL (FT6336G): the screen tapped for 60 s
        without I2C errors; INT polling vs poll interval decided
 5. [ ] Audio HAL (ES8311+SC8002B): loopback beep, mic level metering,
        16kHz mono PCM16 end-to-end (voice machine counters advance)
@@ -82,9 +82,6 @@ Done with `docs/FIRST-BOOT-HARDWARE-VALIDATION.md` §5 to §7, then:
 - [ ] The connection stays up for an hour without use
 - [ ] An address with a self-signed certificate is refused (build with
       another `FB_BACKEND_URL`): ____
-- [ ] Decide about Secure Boot and flash encryption before anyone else gets
-      a device: until then a program of someone else can read what the board
-      saved. Both burn keys into the board and cannot be undone. ____
 - [ ] Certificate dates are not checked (ESP-IDF's default, because the
       board has no clock at start). Decide whether to set the clock first ____
 - [ ] `sdkconfig.defaults` still contains no secrets

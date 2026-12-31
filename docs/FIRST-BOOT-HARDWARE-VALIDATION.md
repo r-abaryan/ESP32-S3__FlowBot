@@ -36,35 +36,33 @@ One step at a time; stop and record it if anything unexpected appears.
    (This board has no USB-UART bridge chip: USB-Serial-JTAG only,
    Windows 10+. UART0 is on the 4P socket.)
 4. Find the port: `python -m serial.tools.list_ports -v` — call it PORT.
-5. Security first (expect: Secure Boot disabled,
-   `SPI_BOOT_CRYPT_CNT = Disable`, the download-disable fuses False,
-   all six key purposes `USER`). **Anything else, or "Secure Download
-   Mode": stop.**
+5. Security first. Expect: Secure Boot disabled, flash encryption disabled,
+   `SPI_BOOT_CRYPT_CNT` 0, all six key slots `USER/EMPTY`. **Anything else, or
+   "Secure Download Mode": stop.**
 
    ```
    python -m esptool --chip esp32s3 --port PORT --after no-reset get-security-info
-   python -m espefuse --chip esp32s3 --port PORT summary SECURE_BOOT_EN SPI_BOOT_CRYPT_CNT DIS_DOWNLOAD_MODE ENABLE_SECURITY_DOWNLOAD DIS_USB_SERIAL_JTAG_DOWNLOAD_MODE KEY_PURPOSE_0 KEY_PURPOSE_1 KEY_PURPOSE_2 KEY_PURPOSE_3 KEY_PURPOSE_4 KEY_PURPOSE_5
-   python -m espefuse --chip esp32s3 --port PORT summary --file efuse-private.txt
    ```
-6. Chip and flash (expect ESP32-S3, 8 MB embedded PSRAM, 16 MB flash;
-   **not 16 MB: stop**):
+6. Repeat step 3 before each command from here on. After one of them the
+   board may not answer the next ("No serial data received"): nothing is
+   broken, it only needs to be plugged in again. The eFuses, and the flash
+   (expect 16 MB; **not 16 MB: stop**):
 
    ```
+   python -m espefuse --chip esp32s3 --port PORT summary > efuse-private.txt
    python -m esptool --chip esp32s3 --port PORT --after no-reset flash-id
    ```
 7. Back up twice and compare SHA-256 (both 16777216 bytes, identical
-   hashes; otherwise change cable/port and read again). Keep the hash
-   beside the backup and a second copy on another drive. Never upload
-   the backup — it can contain Wi-Fi details.
+   hashes; otherwise change cable/port and read again). Each takes about two
+   minutes. Keep the hash beside the backup and a second copy on another
+   drive. Never upload the backup: it can contain Wi-Fi details.
 
    ```
    python -m esptool --chip esp32s3 --port PORT --after no-reset read-flash 0x0 0x1000000 backup-1.bin
    python -m esptool --chip esp32s3 --port PORT --after no-reset read-flash 0x0 0x1000000 backup-2.bin
    python -c "import hashlib; [print(len(d), hashlib.sha256(d).hexdigest(), f) for f in ('backup-1.bin','backup-2.bin') for d in [open(f,'rb').read()]]"
    ```
-   Restoring later (not now) would write the whole backup back at
-   `0x0`; it cannot undo eFuse changes. If step 5 showed flash
-   encryption on, the backup is encrypted — stop and say so.
+   Restoring later (not now) would write the whole backup back at `0x0`.
 8. Identify the installed program (reads only the file). Save as
    `identify.py` beside the backup:
 
@@ -109,7 +107,7 @@ whether both hashes matched, the start log and the photos.
       (touch), not ES3N28P. Markings recorded in `STATUS.md`.
 - [ ] USB-C **data** cable (charge-only cables hide serial); known-good
       port. Bench notes file started; MAC recorded **outside** the repo.
-- [ ] Artifact verified before flashing: unpack `firmware-standard` (or `firmware-secured`, see below),
+- [ ] Artifact verified before flashing: unpack `firmware-esp32s3`,
       confirm `flash_args`, `flowbot_firmware.bin`,
       `bootloader/bootloader.bin`, `partition_table/partition-table.bin`,
       `ota_data_initial.bin`, `FLASHING.md` all present.
@@ -166,9 +164,7 @@ Offsets (`firmware/partitions.csv`): bootloader `0x0`, partition table `0x8000`,
 ## 5. First start
 
 A new board has no Wi-Fi saved, so it opens its setup page at once. This
-part can be repeated as often as needed. Which build you flashed decides
-what may be saved: **standard** saves plainly and can never make a chip
-key; **secured** saves nothing until its key exists (below).
+part can be repeated as often as needed.
 
 The log says, in this order: the drivers' lines (`ILI9341V SPI init issued`,
 `FT6336G chip id`), `portal: setup page open on FlowBot-XXXX` and
@@ -184,24 +180,8 @@ The log says, in this order: the drivers' lines (`ILI9341V SPI init issued`,
       192.168.4.1", and "Press Add device in FlowSynt to get a code."
       All of it readable: ____
 - [ ] The password is on the screen and **not** in the log: ____
-- [ ] `espefuse.py --chip esp32s3 summary`: `BLOCK_KEY5` is empty and its
-      purpose is `USER` (both builds, before any setup page is sent).
-      Anything else: stop here and record it. ____
-
-The log also has `NVS has not been initialized` from `phy_init`. That is
-right on a new board: there is no storage yet.
 
 ## 6. Wi-Fi and pairing
-
-Which bundle you flashed decides this section. **Standard**
-(`firmware-standard`, the default): credentials are plain NVS, readable
-from a flash copy — that is expected and disclosed. It never programs
-an eFuse, so there is no key step. **Secured** (`firmware-secured`):
-saving needs the chip's key, made once in slot 5, irreversibly, only
-after the ticked box on the page **and** a deliberate 3-second hold of
-the screen within 30 seconds. Nothing is burned before that hold, or
-if it never comes. Do not programme an eFuse on this board without the
-owner's explicit say-so.
 
 In FlowSynt: the FlowBot's settings, Connections, Device, "Add device".
 The code works once and for 15 minutes. The 15-minute pairing code and
@@ -217,27 +197,17 @@ the device's persistent key are two different credentials.
       (the error face). The Wi-Fi that worked before is joined again: ____
 - [ ] **A wrong code:** the page opens again and the screen says "That code
       did not work. Make a new one in FlowSynt." (the error face): ____
-- [ ] **Secured only — no tick:** the page is not sent, nothing is saved,
-      no slot is used: ____
-- [ ] **Secured only — ticked, no hold:** the screen asks for the hold for
-      30 seconds, then gives up; nothing is burned, nothing is saved,
-      the page is still there to try again: ____
-- [ ] **Secured only — ticked and held:** the key is made in slot 5 only.
-      `espefuse.py --chip esp32s3 summary`: `BLOCK_KEY5` purpose
-      `HMAC_UP`, unreadable; slots 0 to 4 still empty: ____
 - [ ] The right Wi-Fi and code: "Connecting to Wi-Fi", "Connecting to
       FlowSynt", then the FlowBot's state with its name under it.
       FlowSynt shows the device as connected. The device's own Wi-Fi
       is gone. ____
 - [ ] Unplug it and plug it in: it comes back without a code: ____
-- [ ] A copy of what it saved reads back at `0x9000`: standard — the
-      Wi-Fi name/password are there (expected, disclosed); secured —
-      neither the name nor the password appears. Delete the copy: ____
 - [ ] Flash the bundle again without erasing: it comes back without a
-      code, and (secured) still with the same key: ____
+      code: ____
 - [ ] **Factory reset:** hold the screen for ten seconds. The board
-      restarts into the setup page with nothing saved (the key slot in
-      a secured board is untouched; it simply holds nothing): ____
+      restarts into the setup page. A copy of the flash from `0x9000`, 0xa000
+      bytes, shows neither the Wi-Fi's name nor its password. Delete the
+      copy: ____
 
 ## 7. Daily use
 
@@ -276,9 +246,7 @@ their own commit with the evidence attached. Update `docs/BOARD.md` ticks and
 
 - The setup password is random, new each time the page opens, shown only on the
   screen. The Wi-Fi's name comes from the board's public address and is no secret.
-- Standard build: what the board saves is **unencrypted** and can be read
-  out of a flash copy by anyone with the board. Secured build: encrypted,
-  but another program on the same board could still read it
-  (`docs/ARCHITECTURE.md`). Either way: factory-reset or erase the flash
-  before giving the board away, and remove the device in FlowSynt.
+- What the board saves is **not encrypted**: a copy of its flash shows it.
+  Hold the screen for ten seconds before giving the board away, and remove
+  the device in FlowSynt.
 - Never turn certificate checks off to get past an error. Record it.

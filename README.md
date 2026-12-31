@@ -56,6 +56,7 @@ The screen shows how it goes. When it is done, you see your FlowBot's name.
 | To do this | Do that |
 |---|---|
 | Change the Wi-Fi, or pair again | Hold the screen for five seconds |
+| Erase everything it saved | Hold the screen for ten seconds |
 | Remove the device | Press **Remove** in your FlowBot's Connections |
 
 ### If something goes wrong
@@ -67,17 +68,17 @@ The screen shows how it goes. When it is done, you see your FlowBot's name.
 | Too many codes. | Wait 15 minutes, then get a new code |
 | This device was removed. | Add it again in FlowSynt |
 | Not saved. Set it up again after a restart. | It works until it loses power. If it says so again after you set it up again, erase the flash and install the firmware once more |
-| This board cannot save safely | Restart it. On the standard build this means the board holds storage it cannot read (for example from a secured install): install the matching build, or erase the flash. On the secured build it means the key slot holds something else or cannot be read; erase-and-reinstall will not fix a taken slot |
+| This board cannot save safely | Restart it. If that does not help, something else is in the place where it saves: erase the flash and install the firmware once more |
 | Connecting to Wi-Fi, and it stays there | Try a USB charger instead of a computer's port |
 
 If the screen stays dark, start with [the first start guide](docs/FIRST-BOOT-HARDWARE-VALIDATION.md).
 
 ## Keep it safe
 
-- **Two builds, your choice.** The default **standard** build puts your Wi-Fi password and the device's key in the board's ordinary storage: no irreversible hardware change, ever, and the standard firmware cannot programme the chip's eFuses at all. Because of that, **the saved credentials are unencrypted at rest**: anyone who holds the board and copies its flash can read them. The connection to FlowSynt is still encrypted and checked either way.
-- The optional **secured** build instead encrypts what it saves with a key the chip holds (slot 5, made once). That is irreversible, so it happens only after you tick the box on the setup page **and** hold the board's screen for three seconds when it asks. It never silently falls back to plaintext, and never uses another slot on its own. (Making that key on a real board, and whether it is truly unreadable, is not yet verified on ours — see `STATUS.md`.)
-- **Forget everything:** hold the screen for ten seconds. The board restarts into setup with nothing saved. Before you give a board away, do that — or erase its flash — and remove the device in FlowSynt.
-- **It is not a safe.** Even the secured build can be read by another program installed on the same board; only Secure Boot with flash encryption prevents that, and neither is enabled here. If a board is lost or stolen, remove it in FlowSynt and change your Wi-Fi password.
+- **The board stays yours.** The firmware changes nothing in the chip for good. You can install any other program, or this one again, as often as you like.
+- **What the board saves is not encrypted**: your Wi-Fi password and its key from FlowSynt. Whoever holds the board can copy them out of its flash. Encrypting them would use up a part of the chip for good, and we chose not to.
+- **Before you give the board away**, remove it in FlowSynt and hold the screen for ten seconds. That erases everything it saved and starts the setup again.
+- **If it is lost or stolen**, remove it in FlowSynt and change your Wi-Fi password.
 - **The key can do little:** it shows the FlowBot's state. Once you remove the device in FlowSynt, the key is worthless.
 - **The device only talks to FlowSynt over an encrypted connection** and checks who answers. Never turn that check off to get past an error. The 15-minute pairing code and the persistent device key are separate credentials.
 - **Never commit Wi-Fi passwords, pairing codes or keys**, or put them in an issue.
