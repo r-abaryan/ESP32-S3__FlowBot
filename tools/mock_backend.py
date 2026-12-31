@@ -161,6 +161,7 @@ class FlowSynt:
         self.connection = None
         self.state = {"state": "idle", "text": "Ready"}
         self.received = []      # the device's messages, for the tests
+        self.moved = []         # for each pairing, whether it came with the present key
 
     def new_code(self):
         code = "".join(secrets.choice(CODE_LETTERS) for _ in range(CODE_LENGTH))
@@ -168,8 +169,13 @@ class FlowSynt:
             self.codes.add(code)
         return code
 
-    def pair(self, sender, body):
-        """The HTTP status and answer. Pairing again replaces the device."""
+    def owns(self, header):
+        """Whether an Authorization header has the present key."""
+        return self.key is not None and secrets.compare_digest(header.encode(), f"Bearer {self.key}".encode())
+
+    def pair(self, sender, body, header=""):
+        """The HTTP status and answer. Pairing again replaces the device. Only the code decides: FlowSynt
+        ends the key in the header when the device moves here, and ignores one that it does not know."""
         code, board, firmware = (body.get(field) for field in ("code", "board", "firmware"))
         typed = re.sub(r"[\s-]", "", code).upper() if isinstance(code, str) else ""
         if len(typed) != CODE_LENGTH or not label(board) or not label(firmware):
@@ -181,6 +187,7 @@ class FlowSynt:
                 self.attempts[sender] = self.attempts.get(sender, 0) + 1
                 return 404, {"error": "This code is wrong, used or expired."}
             self.codes.remove(typed)
+            self.moved.append(self.owns(header))
             replaced, self.connection = self.connection, None
             self.key, self.device_id = "mock_" + secrets.token_urlsafe(32), str(uuid.uuid4())
             answer = {"device_id": self.device_id, "key": self.key, "name": NAME}
@@ -275,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(400, {"error": "Send a JSON object."})
         flowsynt = self.flowsynt
         if self.path == "/api/devices/pair":
-            return self.answer(*flowsynt.pair(self.client_address[0], body))
+            return self.answer(*flowsynt.pair(self.client_address[0], body, self.headers.get("Authorization", "")))
         if self.path == "/mock/code":
             return self.answer(201, {"code": flowsynt.new_code()})
         if self.path == "/mock/state":
@@ -297,8 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         if not key or self.headers.get("Upgrade", "").lower() != "websocket":
             return self.answer(426, {"error": "Open a WebSocket here."})
         # In the header only: an address ends up in logs.
-        given, current = self.headers.get("Authorization", ""), self.flowsynt.key
-        if current is None or not secrets.compare_digest(given.encode(), f"Bearer {current}".encode()):
+        if not self.flowsynt.owns(self.headers.get("Authorization", "")):
             return self.answer(401, {"error": "This device is not paired."})
         accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
         self.close_connection = True

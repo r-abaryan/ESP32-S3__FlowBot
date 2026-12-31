@@ -28,9 +28,11 @@ extern "C" {
 #define FB_CLIENT_MESSAGE_MAX 1024
 
 typedef struct {
-    /* POSTs JSON. True once an answer came, whatever its status. */
-    bool (*post)(void *ctx, const char *url, const char *body, int *status,
-                 char *answer, size_t answer_cap);
+    /* POSTs JSON, with the header "Authorization: Bearer <key>" unless key is
+     * NULL. Follows no redirect: the key is for this address only. True once
+     * an answer came, whatever its status. */
+    bool (*post)(void *ctx, const char *url, const char *key, const char *body,
+                 int *status, char *answer, size_t answer_cap);
     /* Starts opening a WebSocket with the header "Authorization: Bearer
      * <key>". True: fb_client_opened or fb_client_closed follows. */
     bool (*open)(void *ctx, const char *url, const char *key);

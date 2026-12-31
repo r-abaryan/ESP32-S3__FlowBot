@@ -133,9 +133,12 @@ static void pair(fb_client_t *client, uint64_t now_ms) {
              "{\"code\":\"%s\",\"board\":\"%s\",\"firmware\":\"%s\"}",
              code, client->board, client->firmware);
 
+    /* The key it has tells FlowSynt which device moves. It stays until the
+     * new one is here: a refused code changes nothing. */
+    const char *key = client->key[0] ? client->key : NULL;
     int status = 0;
     char answer[FB_CLIENT_MESSAGE_MAX] = "";
-    if (!client->platform.post(client->platform.ctx, url, body, &status,
+    if (!client->platform.post(client->platform.ctx, url, key, body, &status,
                                answer, sizeof(answer)))
         status = 0;
     switch (status) {

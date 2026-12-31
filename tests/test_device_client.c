@@ -13,7 +13,9 @@ static struct {
     const char *answer;
     int posts, opens, closes, saves;
     bool refuse_to_open;
+    bool closed_before_post;
     bool refuse_to_send;
+    char pair_key[128]; /* the one sent to pair, or "none" */
     char url[192], body[512], sent[256], sent_key[128], saved_key[128];
     uint32_t random;
 } net;
@@ -21,11 +23,13 @@ static struct {
 static fb_client_event_t last;
 static int events;
 
-static bool post(void *ctx, const char *url, const char *body, int *status,
-                 char *answer, size_t cap) {
+static bool post(void *ctx, const char *url, const char *key, const char *body,
+                 int *status, char *answer, size_t cap) {
     (void)ctx;
     net.posts++;
+    net.closed_before_post = net.closes > 0;
     snprintf(net.url, sizeof(net.url), "%s", url);
+    snprintf(net.pair_key, sizeof(net.pair_key), "%s", key ? key : "none");
     snprintf(net.body, sizeof(net.body), "%s", body);
     snprintf(answer, cap, "%s", net.answer ? net.answer : "{}");
     *status = net.status;
@@ -94,6 +98,7 @@ static void test_pairing(void) {
     CHECK(strcmp(net.url, "https://example.test/api/devices/pair") == 0, "the address to pair");
     CHECK(strcmp(net.body, "{\"code\":\"wdjb-\\\"mjht\",\"board\":\"ES3C28P\",\"firmware\":\"0.2.0\"}") == 0,
           "what it sends to pair, escaped");
+    CHECK(strcmp(net.pair_key, "none") == 0, "a new device has no key to send");
     CHECK(strcmp(net.saved_key, "key-1") == 0, "the key is kept");
 
     fb_client_step(&client, 0);
@@ -134,6 +139,7 @@ static void test_refused_codes(void) {
     fb_client_step(&client, 0);
     CHECK(client.link == FB_LINK_CONNECTING && net.opens == 2 && net.saves == 0,
           "a refused code does not cost a paired device its key");
+    CHECK(strcmp(net.sent_key, "key-1") == 0, "it connects with it again");
 }
 
 static void test_pairing_again(void) {
@@ -147,9 +153,29 @@ static void test_pairing_again(void) {
     fb_client_use_code(&client, "WDJBMJHT");
     fb_client_step(&client, 0);
     CHECK(net.closes == 1, "the old connection ends first");
+    CHECK(net.closed_before_post, "before FlowSynt can close it as removed");
+    CHECK(strcmp(net.pair_key, "key-1") == 0 && !strstr(net.body, "key-1") && !strstr(net.url, "key-1"),
+          "its key goes along, in the header only");
     fb_client_closed(&client, 0, 4401, 0);
     CHECK(strcmp(client.key, "key-2") == 0 && strcmp(net.saved_key, "key-2") == 0,
           "a late end of the old one leaves the new key alone");
+}
+
+/* The answer with the new key was lost: the code is used up, and the old key
+ * may have ended with it. */
+static void test_lost_answer(void) {
+    fb_client_t client;
+    start(&client);
+    go_online(&client, 0);
+    fb_client_use_code(&client, "WDJBMJHT");
+    fb_client_step(&client, 0);
+    CHECK(strcmp(client.key, "key-1") == 0 && net.saves == 0, "without an answer the old key stays");
+    net.status = 404;
+    fb_client_step(&client, client.retry_at_ms);
+    CHECK(net.posts == 2 && strcmp(net.pair_key, "key-1") == 0, "the code is tried again, with it");
+    fb_client_step(&client, client.retry_at_ms);
+    fb_client_closed(&client, 401, 0, 0);
+    CHECK(last.link == FB_LINK_UNPAIRED && last.unpaired == FB_UNPAIRED_REMOVED, "an old key that has ended asks for a new code");
 }
 
 static void test_waiting(void) {
@@ -431,6 +457,7 @@ int main(void) {
     test_pairing();
     test_refused_codes();
     test_pairing_again();
+    test_lost_answer();
     test_waiting();
     test_tries_in_a_minute();
     test_the_end_of_a_connection();

@@ -11,8 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-bool fb_transport_post(void *ctx, const char *url, const char *body,
-                       int *status, char *answer, size_t answer_cap);
+bool fb_transport_post(void *ctx, const char *url, const char *key,
+                       const char *body, int *status, char *answer, size_t answer_cap);
 bool fb_transport_open(void *ctx, const char *url, const char *key);
 void fb_transport_close(void *ctx);
 bool fb_transport_send(void *ctx, const char *text);

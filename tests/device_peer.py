@@ -58,8 +58,9 @@ class Server:
         finally:
             connection.close()
 
-    def pair(self, **changes):
-        return self.request("POST", "/api/devices/pair", {**PAIRING, **changes})
+    def pair(self, key=None, **changes):
+        headers = {"Authorization": f"Bearer {key}"} if key else None
+        return self.request("POST", "/api/devices/pair", {**PAIRING, **changes}, headers)
 
     def pair_new(self):
         """A device paired with a fresh code."""

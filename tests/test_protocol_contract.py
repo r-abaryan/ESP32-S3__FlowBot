@@ -112,7 +112,10 @@ def lifetime(server, device, connection):
     check(again.status == 101, "the key still works after it")
     again.opened()
 
-    replacing = server.pair_new()
+    check(server.pair(key=device["key"])[0] == 404, "a used code is refused, whatever key comes with it")
+    check(server.flowsynt.owns(f"Bearer {device['key']}"), "and the key it came with still works")
+    replacing = server.pair(key=device["key"], code=server.flowsynt.new_code())[1]
+    check(server.flowsynt.moved[-1], "a device that pairs again says which one it was")
     check(again.close_code() == 4401, "pairing again removes the device before")
     check(Socket(server.port, device["key"]).status == 401, "and ends its key")
     last = Socket(server.port, replacing["key"])
@@ -120,6 +123,7 @@ def lifetime(server, device, connection):
     server.request("POST", "/mock/remove")
     check(last.close_code() == 4401, "removing closes the connection with 4401")
     check(Socket(server.port, replacing["key"]).status == 401, "and ends the key")
+    check(server.pair(key=replacing["key"], code=server.flowsynt.new_code())[0] == 201, "an ended key does not stand in the way of a good code")
 
 
 def attempts(server):

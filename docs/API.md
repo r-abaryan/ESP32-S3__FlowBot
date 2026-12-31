@@ -23,6 +23,23 @@ They type it on the device's Wi-Fi page. The device sends it once it is online:
 | 429 `{"error"}` | Too many wrong codes, or too many requests | Waits, then asks for a new code |
 | Anything else, or no answer | FlowSynt could not be reached | Tries again, waiting longer each time |
 
+**A device that is already paired** sends its present key along, in the header
+`Authorization: Bearer <key>` as for connecting, and never in the body. FlowSynt
+then knows which device moves, and ends its old key. A device without a key sends
+no such header.
+
+- Only the code decides. A key that is old, unknown or already removed is ignored,
+  and never the reason for a refusal.
+- The old key ends once the new pairing has worked. A refused code changes nothing:
+  the device connects again with the key it had.
+- The device ends its old connection before it pairs, so that the 4401 for the old
+  key cannot reach the new one. It keeps the old key until the new one has arrived.
+- If the answer is lost, the old key may have ended already. The device then gets a
+  401, says that it was removed, and asks for a new code.
+- The device follows no redirect with its key.
+
+FlowSynt ignores the header until its own update is released.
+
 Capitals, spaces and the dash in a code do not matter. It works once and for 15
 minutes. If the answer is lost the code is used up: the owner makes a new one, and
 pairing again replaces the device.

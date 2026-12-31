@@ -117,6 +117,10 @@ def test_pairing_again(binary):
         for _ in range(2):
             device.say(f"code {server.flowsynt.new_code()}")
             check(device.shows(online("Ready")), "online")
+        check(server.flowsynt.moved == [False, True], "only the second time it had a key to send")
+        device.say("code BCDF-GHJK")
+        check(device.shows("[idle] Connecting to FlowSynt | Hold the screen to change the Wi-Fi."), "a wrong code")
+        check(device.shows(online("Ready")), "it goes on with the key it had")
         time.sleep(1)
         check(server.flowsynt.connection is not None and device.lines.empty(), "the old key's end does not touch the new one")
         device.quit()

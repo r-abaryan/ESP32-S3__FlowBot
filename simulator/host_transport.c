@@ -158,8 +158,8 @@ static int read_status(fb_host_stream_t *stream) {
 
 /* -- HTTP -- */
 
-static bool host_post(void *ctx, const char *url, const char *body, int *status,
-                      char *answer, size_t answer_cap) {
+static bool host_post(void *ctx, const char *url, const char *key,
+                      const char *body, int *status, char *answer, size_t answer_cap) {
     (void)ctx;
     address_t address;
     fb_host_stream_t stream;
@@ -168,8 +168,10 @@ static bool host_post(void *ctx, const char *url, const char *body, int *status,
     char request[1024];
     int length = snprintf(request, sizeof(request),
                           "POST %s HTTP/1.0\r\nHost: %s\r\nContent-Type: application/json\r\n"
-                          "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
-                          address.path, address.host, strlen(body), body);
+                          "Content-Length: %zu\r\nConnection: close\r\n%s%s%s\r\n%s",
+                          address.path, address.host, strlen(body),
+                          key ? "Authorization: Bearer " : "", key ? key : "",
+                          key ? "\r\n" : "", body);
     if (length < (int)sizeof(request) && stream_write(&stream, request, (size_t)length))
         *status = read_status(&stream);
     size_t have = 0;

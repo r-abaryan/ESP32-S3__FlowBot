@@ -47,9 +47,13 @@ static bool allowed(const char *url, const char *secure_scheme) {
 
 /* -- HTTPS -- */
 
-static bool exchange(esp_http_client_handle_t http, const char *body,
-                     int *status, char *answer, size_t cap) {
+static bool exchange(esp_http_client_handle_t http, const char *key,
+                     const char *body, int *status, char *answer, size_t cap) {
     int length = (int)strlen(body);
+    char bearer[8 + FB_CLIENT_KEY_MAX];
+    snprintf(bearer, sizeof(bearer), "Bearer %s", key ? key : "");
+    if (key && esp_http_client_set_header(http, "Authorization", bearer) != ESP_OK)
+        return false;
     if (esp_http_client_set_header(http, "Content-Type", "application/json") != ESP_OK ||
         esp_http_client_open(http, length) != ESP_OK ||
         esp_http_client_write(http, body, length) != length ||
@@ -62,8 +66,8 @@ static bool exchange(esp_http_client_handle_t http, const char *body,
     return true;
 }
 
-bool fb_transport_post(void *ctx, const char *url, const char *body,
-                       int *status, char *answer, size_t answer_cap) {
+bool fb_transport_post(void *ctx, const char *url, const char *key,
+                       const char *body, int *status, char *answer, size_t answer_cap) {
     (void)ctx;
     if (!allowed(url, "https://")) return false;
     esp_http_client_config_t config = {
@@ -71,10 +75,11 @@ bool fb_transport_post(void *ctx, const char *url, const char *body,
         .method = HTTP_METHOD_POST,
         .timeout_ms = NETWORK_TIMEOUT_MS,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .disable_auto_redirect = true, /* the key is for this address only */
     };
     esp_http_client_handle_t http = esp_http_client_init(&config);
     if (!http) return false;
-    bool answered = exchange(http, body, status, answer, answer_cap);
+    bool answered = exchange(http, key, body, status, answer, answer_cap);
     esp_http_client_cleanup(http);
     return answered;
 }

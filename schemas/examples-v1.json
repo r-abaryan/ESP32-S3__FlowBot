@@ -194,6 +194,25 @@
       },
       {
         "send": {
+          "v": 2,
+          "type": "hello",
+          "board": "ES3C28P",
+          "firmware": "0.2.0",
+          "battery": 50
+        },
+        "code": "unsupported_version"
+      },
+      {
+        "send": {
+          "type": "hello",
+          "board": "ES3C28P",
+          "firmware": "0.2.0",
+          "battery": 50
+        },
+        "code": "unsupported_version"
+      },
+      {
+        "send": {
           "v": 1
         },
         "code": "unknown_type"
@@ -231,7 +250,7 @@
         "send": {
           "v": 1,
           "type": "hello",
-          "board": "ES3‮C28P",
+          "board": "ES3\u202eC28P",
           "firmware": "0.2.0",
           "battery": 50
         },
