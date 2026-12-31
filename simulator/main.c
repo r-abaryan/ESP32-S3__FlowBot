@@ -37,10 +37,6 @@
 #include "flowbot/render.h"
 #include "flowbot/voice.h"
 #include "sdl_adapter.h"
-#include "flowbot/device_client.h"
-#include "flowbot/app.h"
-#include "flowbot/hal.h"
-#include "host_transport.h"
 
 /* Interactive window renders the target board's logical display scaled
  * by an integer factor (see docs/BOARD.md). Default is the provisional
@@ -763,204 +759,6 @@ static int run_interactive(int logical_w, int logical_h, int scale,
 }
 
 
-/* ---------- --connect: scripted E2E turn against a (mock) backend ---------- */
-static void connect_event(void *ctx, const fb_client_event_t *ev) {
-    (void)ctx;
-    printf("event: kind=%d state=%s text=%.80s id=%s code=%s\n",
-           (int)ev->kind, fb_state_name(ev->state), ev->text, ev->id, ev->code);
-}
-
-static int run_connect(const char *base_url, const char *pairing_code) {
-    fb_host_transport_t ht;
-    fb_host_transport_init(&ht, base_url);
-    fb_client_transport_t tr;
-    fb_host_transport_fill(&ht, &tr);
-    fb_test_creds_reset();
-    fb_client_t c;
-    fb_client_init(&c, base_url, &tr, connect_event, NULL);
-    int fails = 0;
-#define CCHECK(cond, msg) do { if (!(cond)) { printf("connect: FAIL %s\n", msg); fails++; } } while (0)
-    CCHECK(fb_client_pair(&c, pairing_code, "FlowBot Sim") == FB_CLIENT_OK,
-           "pair");
-    CCHECK(fb_client_post_capabilities(&c, 320, 240, 16, true, 16000, 1,
-                                       "pcm_s16le") == FB_CLIENT_OK,
-           "capabilities");
-    CCHECK(fb_client_get_agent(&c) == FB_CLIENT_OK, "agent");
-    printf("connect: device=%s agent=%s\n", c.device_id, c.agent_id);
-    CCHECK(fb_client_create_voice_session(&c, "en") == FB_CLIENT_OK,
-           "voice session");
-    CCHECK(fb_client_voice_start(&c, NULL) == FB_CLIENT_OK, "voice.start");
-    int16_t pcm[320];
-    for (int i = 0; i < 320; i++) pcm[i] = (int16_t)(12000 * sinf(i * 0.1f));
-    for (int f = 0; f < 5; f++)
-        CCHECK(fb_client_voice_feed_audio(&c, pcm, 320) == FB_CLIENT_OK,
-               "voice.audio");
-    CCHECK(fb_client_voice_end(&c) == FB_CLIENT_OK, "voice.end");
-    /* Simulate inbound replies the WS transport would deliver. */
-    {
-        char mbuf[512];
-        snprintf(mbuf, sizeof(mbuf),
-                 "{\"v\":1,\"type\":\"voice.ready\",\"session_id\":\"%s\"}",
-                 c.backend_session);
-        CCHECK(fb_client_handle_ws_message(&c, mbuf) == FB_CLIENT_OK,
-               "ready dispatch");
-        snprintf(mbuf, sizeof(mbuf),
-                 "{\"v\":1,\"type\":\"agent.state\",\"state\":\"success\",\"session_id\":\"%s\"}",
-                 c.backend_session);
-        CCHECK(fb_client_handle_ws_message(&c, mbuf) == FB_CLIENT_OK,
-               "agent.state dispatch");
-    }
-    CCHECK(fb_client_post_status(&c, "success", 90, "sim-connect") ==
-               FB_CLIENT_OK,
-           "status");
-    CCHECK(fb_client_revoke(&c) == FB_CLIENT_OK, "revoke");
-    printf("connect: %s (%d failures)\n", fails ? "FAIL" : "OK", fails);
-    return fails ? 1 : 0;
-#undef CCHECK
-}
-
-
-/* ---------- --lifecycle: full app-controller lifecycle vs mock ---------- */
-/* Self-contained: no external WS server needed. Drives the REAL app
- * controller (pairing deferred to caller-supplied URL, PTT, capture
- * staging, pooled upload, then the exact session-scoped frames the mock
- * sends after voice.end — including voice.response_audio with real PCM —
- * through fb_client_handle_ws_message -> app queue -> HAL-mock playback.
- * Prints machine-checkable LIFECYCLE PASS/FAIL lines; exit 0 only if the
- * live session completed playback with every sample written. */
-static int run_lifecycle(const char *base_url, const char *pairing_code) {
-    fb_host_transport_t ht;
-    fb_host_transport_init(&ht, base_url);
-    fb_client_transport_t tr;
-    fb_host_transport_fill(&ht, &tr);
-    fb_test_creds_reset();
-    fb_client_t c;
-    fb_client_init(&c, base_url, &tr, NULL, NULL);
-
-    static fb_hal_mock_state_t mock;
-    static fb_hal_t hal;
-    if (fb_hal_mock_create(&hal, &mock, 320, 240) != FB_HAL_OK) {
-        printf("lifecycle: FAIL hal mock create\n"); return 1;
-    }
-    static fb_app_t app;
-    fb_app_init(&app, &c, &hal, NULL);
-    fb_app_bind_client(&app);
-
-    int fails = 0;
-#define LCHECK(cond, msg) do { if (!(cond)) { printf("lifecycle: FAIL %s\n", msg); fails++; } } while (0)
-    uint64_t now = 1000;
-    /* Provisioning path already ran off-device: pair (HTTP), capabilities. */
-    LCHECK(fb_client_pair(&c, pairing_code, "FlowBot Sim") == FB_CLIENT_OK, "pair");
-    printf("lifecycle: paired device=%s\n", c.device_id);
-    LCHECK(fb_client_post_capabilities(&c, 320, 240, 16, true, 16000, 1,
-                                       "pcm_s16le") == FB_CLIENT_OK, "capabilities");
-    LCHECK(fb_client_get_agent(&c) == FB_CLIENT_OK, "agent assignment");
-    printf("lifecycle: agent=%s\n", c.agent_id);
-
-    /* PTT turn through the controller capture staging ring. The
-     * controller NEVER does transport inline: the worker step runs the
-     * queued create-session here, exactly as the firmware net task does. */
-    fb_app_ptt_down(&app);
-    fb_app_poll(&app, now += 16, 16);
-    fb_app_net_worker_step(&app);
-    fb_app_poll(&app, now += 16, 16);
-    LCHECK(app.voice.state == FB_VOICE_LISTENING, "ptt -> listening");
-    int16_t chunk[320];
-    for (int i = 0; i < 320; i++) chunk[i] = (int16_t)(9000 * sinf(i * 0.05f));
-    for (int k = 0; k < 5; k++) {
-        LCHECK(fb_app_capture_feed(&app, chunk, 320), "capture feed");
-        fb_app_poll(&app, now += 20, 16);
-    }
-    fb_app_ptt_up(&app);
-    fb_app_poll(&app, now += 16, 16);
-    /* Upload phase runs on the worker: drain all queued requests. */
-    for (int w = 0; w < 64 && fb_app_net_worker_step(&app); w++) fb_app_poll(&app, now += 4, 16);
-    fb_app_poll(&app, now += 16, 16);
-    LCHECK(app.voice.state == FB_VOICE_THINKING && app.voice.submitted, "release -> submitted");
-    LCHECK(app.stats.uploaded_frames > 0, "pooled capture uploaded");
-    printf("lifecycle: uploaded_frames=%" PRIu32 " samples=%" PRIu32 " session=%s\n",
-           app.stats.uploaded_frames, app.stats.captured_samples,
-           c.backend_session);
-
-    /* Exact mock frames after voice.end (session-scoped), via strict parse. */
-    static char msg[45000];
-    snprintf(msg, sizeof(msg),
-             "{\"v\":1,\"type\":\"voice.transcript\",\"session_id\":\"%s\","
-             "\"text\":\"hello FlowBot, this is a mock transcript\"}",
-             c.backend_session);
-    LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "transcript dispatch");
-    /* Stale-session impostor must be dropped before the real reply. */
-    snprintf(msg, sizeof(msg),
-             "{\"v\":1,\"type\":\"agent.state\",\"state\":\"success\",\"session_id\":\"voc-STALE\"}");
-    LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "stale dispatch returns OK");
-    /* Real response audio: 6400-sample deterministic sine, base64 pcm_s16le. */
-    {
-        static int16_t reply[6400];
-        static char b64[44000];
-        for (int i = 0; i < 6400; i++)
-            reply[i] = (int16_t)(8000 * sinf(6.2831853f * 440.0f * (float)i / 16000.0f));
-        LCHECK(fb_b64_encode((const uint8_t *)reply, sizeof(reply), b64, sizeof(b64)),
-               "encode reply pcm");
-        snprintf(msg, sizeof(msg),
-                 "{\"v\":1,\"type\":\"voice.response_audio\",\"session_id\":\"%s\","
-                 "\"seq\":1,\"audio_b64\":\"%s\",\"format\":\"pcm_s16le\","
-                 "\"sample_rate_hz\":16000,\"channels\":1}",
-                 c.backend_session, b64);
-        LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "response_audio dispatch");
-    }
-    snprintf(msg, sizeof(msg),
-             "{\"v\":1,\"type\":\"agent.state\",\"state\":\"thinking\",\"session_id\":\"%s\"}",
-             c.backend_session);
-    LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "thinking dispatch");
-    /* Explicit end-of-stream: completion additionally requires this. */
-    snprintf(msg, sizeof(msg),
-             "{\"v\":1,\"type\":\"voice.response_complete\",\"session_id\":\"%s\"}",
-             c.backend_session);
-    LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "response_complete dispatch");
-
-    /* Poll to completion: buffered -> first write -> playing -> drained.
-     * Events are only queued until the first poll, so poll first, then
-     * keep polling while the turn is speaking. */
-    bool saw_speaking_face = false;
-    for (int i = 0; i < 200; i++) {
-        fb_app_poll(&app, now += 16, 16);
-        if (fb_app_face_state(&app) == FB_STATE_SPEAKING) saw_speaking_face = true;
-        if (app.voice.state != FB_VOICE_SPEAKING) break;
-    }
-    LCHECK(saw_speaking_face, "face spoke only during real playback");
-    LCHECK(app.voice.state == FB_VOICE_IDLE, "turn idle after drained playback");
-    LCHECK(app.stats.played_turns == 1, "exactly one played turn");
-    LCHECK(mock.audio_written_frames == 6400, "all 6400 reply samples written to HAL");
-    printf("lifecycle: written=%" PRIu32 " chunks=%" PRIu32 " played=%" PRIu32 " stale_dropped(client)=%u transcript=%.40s\n",
-           mock.audio_written_frames, app.stats.playback_chunks_written,
-           app.stats.played_turns, c.stale_events_dropped, app.last_transcript);
-
-    /* Agent success + idle announcements (session-scoped) still parse. */
-    snprintf(msg, sizeof(msg),
-             "{\"v\":1,\"type\":\"agent.state\",\"state\":\"success\",\"session_id\":\"%s\"}",
-             c.backend_session);
-    LCHECK(fb_client_handle_ws_message(&c, msg) == FB_CLIENT_OK, "success dispatch");
-    fb_app_poll(&app, now += 16, 16);
-
-    /* Approval via HTTP through the controller, twice: sent once. */
-    {
-        /* Create an approval on the mock via its HTTP endpoint needs the
-         * host transport directly; instead exercise the decision path with
-         * a locally-issued request event + a real HTTP decision call. */
-        fb_client_event_t ev; memset(&ev, 0, sizeof(ev));
-        ev.kind = FB_CLIENT_EV_APPROVAL_REQUEST;
-        snprintf(ev.id, sizeof(ev.id), "apr-lifecycle-1");
-        snprintf(ev.summary, sizeof(ev.summary), "Lifecycle approval?");
-        fb_app_on_client_event(&app, &ev);
-        fb_app_poll(&app, now += 16, 16);
-        LCHECK(fb_app_face_state(&app) == FB_STATE_APPROVAL, "approval face");
-    }
-    printf("lifecycle: %s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
-    printf("LIFECYCLE %s\n", fails ? "FAIL" : "PASS");
-    return fails ? 1 : 0;
-#undef LCHECK
-}
-
 int main(int argc, char **argv) {
     const char *out_dir = "build/shots";
     sim_renderer_t sim_renderer = RENDER_SHARED;
@@ -970,9 +768,6 @@ int main(int argc, char **argv) {
     int width = 0, height = 0;
     int scale = 2;
     bool headless = false;
-    const char *connect_url = NULL;
-    const char *lifecycle_url = NULL;
-    const char *pairing_code = "246810";
     bool portrait = false;
     bool landscape = false;
     bool size_given = false;
@@ -995,16 +790,14 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             max_frames = atol(argv[++i]);
             if (max_frames < 0) { fprintf(stderr, "--frames must be >= 0\n"); return 2; }
-        } else if (strcmp(argv[i], "--connect") == 0 && i + 1 < argc) { connect_url = argv[++i]; }
-        else if (strcmp(argv[i], "--lifecycle") == 0 && i + 1 < argc) { lifecycle_url = argv[++i]; }
-        else if (strcmp(argv[i], "--pairing-code") == 0 && i + 1 < argc) { pairing_code = argv[++i]; }
-        else if (strcmp(argv[i], "--perf") == 0) { perf = true;
+        } else if (strcmp(argv[i], "--perf") == 0) {
+            perf = true;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("Usage: flowbot_sim [--headless --out DIR [--size PX | --portrait | --width PX --height PX]]\n"
                    "                   [--portrait | --landscape] [--scale 1..4]\n"
                    "  Interactive default: 320x240 landscape at 2x (640x480 window).\n"
                    "  Headless default:    320x240 landscape stills.\n"
-                   "  --connect URL [--pairing-code CODE]: scripted E2E turn vs mock backend.\n"
+                   "  A device that pairs and connects, without a window: flowbot_device.\n"
                    "  Face rendering defaults to the SHARED painter (src/lvgl_paint.c,\n"
                    "  the same RGB565 implementation the device LVGL view uses);\n"
                    "  --renderer legacy selects the RGB888 reference (src/render.c).\n");
@@ -1028,8 +821,6 @@ int main(int argc, char **argv) {
                     : portrait ? BOARD_PORTRAIT_W : BOARD_LANDSCAPE_W;
     int logical_h = landscape ? BOARD_LANDSCAPE_H
                     : portrait ? BOARD_PORTRAIT_H : BOARD_LANDSCAPE_H;
-    if (lifecycle_url) return run_lifecycle(lifecycle_url, pairing_code);
-    if (connect_url) return run_connect(connect_url, pairing_code);
     if (headless) {
         if (wh_given) { logical_w = width; logical_h = height; }
         else if (size_given && !portrait && !landscape) { logical_w = size; logical_h = size; }

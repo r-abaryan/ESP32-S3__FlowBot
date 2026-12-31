@@ -1,21 +1,21 @@
-# Firmware (ESP32-S3) — application (PR #2 baseline `b9a93f2`)
+# Firmware (ESP32-S3)
 
-**Status: compiled in CI (pinned ESP-IDF v5.3.2, esp32s3), NOT run on hardware.**
-CI job `firmware` builds this tree and uploads a verified flash bundle (`firmware-esp32s3` artifact: app + bootloader + partition table + `flash_args` + `FLASHING.md` + `dependencies.lock`). A green compile is not a device verification. Do not describe this as working firmware on the board. First-boot procedure: `../docs/FIRST-BOOT-HARDWARE-VALIDATION.md`; memory/headroom figures: `../STATUS.md`.
+**Compiled with ESP-IDF v5.3.2. Never run on a board.** What was and was not checked: `../STATUS.md`. Install it: `../docs/INSTALL.md`. Test it on a board: `../docs/FIRST-BOOT-HARDWARE-VALIDATION.md`.
 
 ## Target board
 Provisional LCDWIKI ES3C28P (ESP32-S3 N16R8, 16MB flash/8MB PSRAM, 320x240 landscape default). Vendor-documented ILI9341V/FT6336G/ES8311(+SC8002B amp, per vendor schematic) + GPIO table: `../include/flowbot/board_es3c28p.h` / `../docs/BOARD.md` — documented-not-verified until the physical unit confirms them (`../docs/HARDWARE-BRINGUP.md`).
 
-## What exists
-- `main/main.c`: real application path — boots into the single-owner `fb_app_t` controller (PSRAM-resident) with LVGL display/touch tasks, mic capture + playback tasks, network worker task, provisioning portal, and a 5 s snapshot-based diag log. Default backend `https://flowsynt.invalid` is a placeholder until the real FlowSynt contract lands.
-- `sdkconfig.defaults`: `esp32s3`, 16 MB flash, custom partition table.
-- `partitions.csv`: dual OTA banks (2x4 MB) with rollback + storage, sized for 16 MB.
-- `main/CMakeLists.txt`: registers the shared core sources; LVGL 8.3.11 component pinned via `main/idf_component.yml` (+ committed `dependencies.lock` in the artifact).
-- HAL seams (`../include/flowbot/hal.h`) + mock drivers are host-tested; provisional ES3C28P drivers (`main/board_drivers.c`: ILI9341V SPI, FT6336G I2C, ES8311 probe + I2S, battery ADC) compile in CI but have **never run on hardware**.
-- `../src/lvgl_view.c` (`FB_HAVE_LVGL`) is enabled and compiled into this firmware.
+## What is in it
+- `main/main.c`: the display's task. It owns the app, the face, LVGL and the touch screen.
+- `main/net.c`: the network's task. It owns Wi-Fi, pairing, the key and the connection. The two tasks only send each other events, so the face keeps moving whatever the network does.
+- `main/portal.c`: the device's own Wi-Fi and its setup page.
+- `main/storage.c`: keeps the Wi-Fi password and the key, in plain NVS. Nothing in the firmware can program an eFuse; CI checks the app for it.
+- `main/transport.c`: HTTPS and the WebSocket. It refuses an address that is not encrypted.
+- `main/board_drivers.c`: ES3C28P drivers, written from the vendor's documents.
+- `partitions.csv`: room for two versions of the app. What the board saves is in `nvs`.
+- The rest is `../src`, the same code that the tests and `flowbot_device` run.
 
-## Deliberately outstanding
-Production credential encryption (eFuse/flash-encryption provisioning for the `fbcreds_cfg` partition — partition flagged encrypted, encryption not yet provisioned); OTA updater proof on device; all on-hardware verification (see `../docs/FIRST-BOOT-HARDWARE-VALIDATION.md`).
+The address is `FB_BACKEND_URL` in `net.c`. To try the stand-in on your own network, build with `FB_ALLOW_INSECURE_TRANSPORT=1` as well, and never keep that build.
 
 ## Build (CI: pinned `espressif/idf:v5.3.2` container; locally with any ESP-IDF v5.3.x)
 ```sh
@@ -24,4 +24,8 @@ idf.py set-target esp32s3
 idf.py build
 idf.py -p <PORT> flash monitor
 ```
-Credentials must never be committed (not in `sdkconfig.defaults`); provision Wi-Fi/tokens at runtime.
+Delete an old `sdkconfig`: it may still turn NVS encryption on.
+
+After a change to `main/storage.c`, `partitions.csv` or the NVS settings, run `../tests/test_storage_on_chip.py`, as CI does. It uses an emulated chip, so it can cut the power in the middle of a save.
+
+Never commit Wi-Fi passwords, codes or keys.

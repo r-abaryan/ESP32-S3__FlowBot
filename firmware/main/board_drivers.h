@@ -34,9 +34,12 @@ typedef struct {
  * per-device success is in the *_ok flags (log them). */
 void fb_board_init_es3c28p(fb_board_t *board);
 
-/* Panel flush used by the LVGL flush_cb: send one RGB565 area. */
+/* Sends one RGB565 area. With `sent` it returns while the area is on its way
+ * and calls that, from the SPI interrupt, when `pixels` can be used again;
+ * without, it waits. After false `sent` is not called. */
 bool fb_board_flush_area(fb_board_t *board, int x0, int y0, int x1, int y1,
-                         const uint16_t *pixels);
+                         const uint16_t *pixels,
+                         void (*sent)(void));
 
 #ifdef __cplusplus
 }

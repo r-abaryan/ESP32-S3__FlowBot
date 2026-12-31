@@ -4,15 +4,16 @@ idf_component_register(
     SRCS
         "main.c"
         "board_drivers.c"
+        "net.c"
+        "portal.c"
+        "storage.c"
         "transport.c"
-        "provisioning_portal.c"
         "../../src/face.c"
-        "../../src/render.c"
         "../../src/protocol.c"
-        "../../src/voice.c"
-        "../../src/hal_mock.c"
         "../../src/lvgl_paint.c"
         "../../src/lvgl_view.c"
+        "../../src/lvgl_setup.c"
+        "../../src/setup.c"
         "../../src/provisioning.c"
         "../../src/device_client.c"
         "../../src/json_min.c"
@@ -29,6 +30,7 @@ idf_component_register(
         nvs_flash
         esp_wifi
         esp_netif
+        lwip
         esp_event
         driver
         esp_adc
@@ -38,4 +40,8 @@ idf_component_register(
         mbedtls
         heap
 )
-target_compile_definitions(${COMPONENT_LIB} PRIVATE FB_HAVE_LVGL LV_CONF_INCLUDE_SIMPLE)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE FB_HAVE_LVGL)
+# CI names a release after its tag. Otherwise net.c says that it is not one.
+if(DEFINED ENV{FB_FIRMWARE_VERSION})
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE FB_FIRMWARE_VERSION="$ENV{FB_FIRMWARE_VERSION}")
+endif()

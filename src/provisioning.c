@@ -1,153 +1,151 @@
-/* Wi-Fi provisioning FSM — see include/flowbot/provisioning.h. */
+/* When to open the Wi-Fi page and which Wi-Fi to join - see
+ * include/flowbot/provisioning.h. */
 #include "flowbot/provisioning.h"
 
-#include <stdio.h>
 #include <string.h>
 
-static void copy(char *dst, size_t cap, const char *src) {
-    if (!dst || cap == 0) return;
-    snprintf(dst, cap, "%s", src ? src : "");
+/* A right password can fail once or twice. Espressif's own example tries
+ * five times too. */
+#define TRIES_OF_NEW_WIFI 5
+
+static void command(fb_wifi_t *wifi, fb_wifi_command_t next) {
+    int count = wifi->command_count;
+    if (count > 0 && wifi->commands[count - 1] == next) return;
+    if (count == FB_WIFI_COMMANDS_MAX) return;
+    wifi->commands[wifi->command_count++] = next;
 }
 
-static void queue(fb_prov_t *p, fb_prov_cmd_t cmd) {
-    if (p->pending_count < sizeof(p->pending_cmds) / sizeof(p->pending_cmds[0]))
-        p->pending_cmds[p->pending_count++] = cmd;
+static void join(fb_wifi_t *wifi) {
+    wifi->state = FB_WIFI_CONNECTING;
+    command(wifi, FB_WIFI_JOIN);
 }
 
-void fb_prov_init(fb_prov_t *p, bool have_stored_creds,
-                  const char *stored_ssid) {
-    if (!p) return;
-    memset(p, 0, sizeof(*p));
-    p->state = FB_PROV_UNPROVISIONED;
-    p->have_creds = have_stored_creds;
-    if (stored_ssid) copy(p->ssid, sizeof(p->ssid), stored_ssid);
+/* A Wi-Fi that did not work gives its place back to the one that worked
+ * before it, if there is one. */
+static void give_back(fb_wifi_t *wifi) {
+    if (!wifi->trying_new) return;
+    strcpy(wifi->ssid, wifi->tried_ssid);
+    strcpy(wifi->password, wifi->tried_password);
+    wifi->tried_ssid[0] = '\0';
+    wifi->tried_password[0] = '\0';
+    wifi->trying_new = false;
+    wifi->proven = true;
+    wifi->failures = 0;
 }
 
-fb_prov_state_t fb_prov_handle(fb_prov_t *p, fb_prov_event_t ev,
-                               const char *ssid, const char *password,
-                               const char *pairing_code) {
-    if (!p) return FB_PROV_UNPROVISIONED;
-    switch (ev) {
-        case FB_PROV_EV_BOOT_NO_CREDS:
-            if (p->state == FB_PROV_UNPROVISIONED) {
-                p->state = FB_PROV_AP_MODE;
-                queue(p, FB_PROV_CMD_START_AP);
-            }
-            break;
-        case FB_PROV_EV_BOOT_WITH_CREDS:
-            if (p->state == FB_PROV_UNPROVISIONED) {
-                p->state = FB_PROV_CONNECTING;
-                queue(p, FB_PROV_CMD_CONNECT_STA);
-            }
-            break;
-        case FB_PROV_EV_PORTAL_SUBMIT:
-            if (p->state == FB_PROV_AP_MODE && ssid && ssid[0]) {
-                copy(p->ssid, sizeof(p->ssid), ssid);
-                copy(p->password, sizeof(p->password),
-                     password ? password : "");
-                bool has_code = pairing_code && pairing_code[0];
-                if (has_code)
-                    copy(p->pairing_code, sizeof(p->pairing_code),
-                         pairing_code);
-                p->have_pairing_code = has_code;
-                /* attempts intentionally NOT reset here: repeated bad
-                 * submissions must exhaust to ERROR. Reset happens on
-                 * successful association. */
-                p->state = FB_PROV_CONNECTING;
-                queue(p, FB_PROV_CMD_SAVE_CREDS);
-                queue(p, FB_PROV_CMD_STOP_AP);
-                queue(p, FB_PROV_CMD_CONNECT_STA);
-            }
-            break;
-        case FB_PROV_EV_STA_CONNECTED:
-            if (p->state == FB_PROV_CONNECTING) {
-                p->connects++;
-                p->attempts = 0;
-                p->have_creds = true;
-                if (p->have_pairing_code) {
-                    p->state = FB_PROV_PAIRING;
-                    queue(p, FB_PROV_CMD_START_PAIRING);
-                } else {
-                    p->state = FB_PROV_CONNECTED;
-                }
-            }
-            break;
-        case FB_PROV_EV_STA_FAILED:
-            if (p->state == FB_PROV_CONNECTING) {
-                p->attempts++;
-                if (p->attempts >= FB_PROV_MAX_ATTEMPTS) {
-                    p->state = FB_PROV_ERROR;
-                } else {
-                    /* Back to portal: likely wrong password/SSID. */
-                    p->state = FB_PROV_AP_MODE;
-                    queue(p, FB_PROV_CMD_START_AP);
-                }
-            }
-            break;
-        case FB_PROV_EV_PAIR_OK:
-            if (p->state == FB_PROV_PAIRING ||
-                p->state == FB_PROV_CONNECTED) {
-                p->state = FB_PROV_ONLINE;
-                /* Pairing code is single-use: never retain it. */
-                memset(p->pairing_code, 0, sizeof(p->pairing_code));
-                p->have_pairing_code = false;
-            }
-            break;
-        case FB_PROV_EV_PAIR_FAILED:
-            if (p->state == FB_PROV_PAIRING) {
-                /* Connected but unpaired: portal again for a new code. */
-                p->state = FB_PROV_AP_MODE;
-                queue(p, FB_PROV_CMD_START_AP);
-            }
-            break;
-        case FB_PROV_EV_DISCONNECTED:
-            if (p->state == FB_PROV_CONNECTED ||
-                p->state == FB_PROV_ONLINE ||
-                p->state == FB_PROV_PAIRING) {
-                p->state = FB_PROV_CONNECTING;
-                queue(p, FB_PROV_CMD_CONNECT_STA);
-            }
-            break;
-        case FB_PROV_EV_RESET:
-            memset(p->ssid, 0, sizeof(p->ssid));
-            memset(p->password, 0, sizeof(p->password));
-            memset(p->pairing_code, 0, sizeof(p->pairing_code));
-            p->have_creds = false;
-            p->have_pairing_code = false;
-            p->attempts = 0;
-            p->state = FB_PROV_AP_MODE;
-            queue(p, FB_PROV_CMD_CLEAR_CREDS);
-            queue(p, FB_PROV_CMD_START_AP);
-            break;
+void fb_wifi_init(fb_wifi_t *wifi, const char *ssid, const char *password) {
+    memset(wifi, 0, sizeof(*wifi));
+    if (!ssid || !ssid[0]) {
+        command(wifi, FB_WIFI_OPEN_SETUP);
+        return;
     }
-    return p->state;
+    strncpy(wifi->ssid, ssid, sizeof(wifi->ssid) - 1);
+    strncpy(wifi->password, password, sizeof(wifi->password) - 1);
+    wifi->proven = true;
+    join(wifi);
 }
 
-fb_prov_cmd_t fb_prov_next_cmd(fb_prov_t *p) {
-    if (!p || p->pending_count == 0) return FB_PROV_CMD_NONE;
-    fb_prov_cmd_t c = p->pending_cmds[0];
-    memmove(&p->pending_cmds[0], &p->pending_cmds[1],
-            (p->pending_count - 1) * sizeof(p->pending_cmds[0]));
-    p->pending_count--;
-    return c;
-}
-
-const char *fb_prov_state_name(fb_prov_state_t s) {
-    switch (s) {
-        case FB_PROV_UNPROVISIONED: return "unprovisioned";
-        case FB_PROV_AP_MODE: return "ap_mode";
-        case FB_PROV_CONNECTING: return "connecting";
-        case FB_PROV_CONNECTED: return "connected";
-        case FB_PROV_PAIRING: return "pairing";
-        case FB_PROV_ONLINE: return "online";
-        case FB_PROV_ERROR: return "error";
-        default: return "unknown";
+bool fb_wifi_submitted(fb_wifi_t *wifi, const char *ssid, const char *password) {
+    if (wifi->state != FB_WIFI_SETUP) return false;
+    if (strlen(ssid) >= sizeof(wifi->ssid) ||
+        strlen(password) >= sizeof(wifi->password))
+        return false;
+    if (ssid[0]) {
+        /* The Wi-Fi that worked is kept aside until its replacement does:
+         * a wrong new password must not lose a connection that worked. */
+        if (!wifi->trying_new && wifi->proven && wifi->ssid[0] &&
+            (strcmp(wifi->ssid, ssid) != 0 || strcmp(wifi->password, password) != 0)) {
+            strcpy(wifi->tried_ssid, wifi->ssid);
+            strcpy(wifi->tried_password, wifi->password);
+            wifi->trying_new = true;
+        }
+        strcpy(wifi->ssid, ssid);
+        strcpy(wifi->password, password);
+        wifi->proven = false;
+    } else if (!wifi->ssid[0]) {
+        return false;
     }
+    wifi->failures = 0;
+    wifi->refused = false;
+    command(wifi, FB_WIFI_CLOSE_SETUP);
+    join(wifi);
+    return true;
 }
 
-void fb_prov_wipe_secrets(fb_prov_t *p) {
-    if (!p) return;
-    memset(p->password, 0, sizeof(p->password));
-    memset(p->pairing_code, 0, sizeof(p->pairing_code));
-    p->have_pairing_code = false;
+void fb_wifi_up(fb_wifi_t *wifi) {
+    if (wifi->state != FB_WIFI_CONNECTING) return;
+    wifi->state = FB_WIFI_CONNECTED;
+    if (wifi->proven) return;
+    wifi->proven = true;
+    wifi->trying_new = false;
+    wifi->tried_ssid[0] = '\0';
+    wifi->tried_password[0] = '\0';
+    command(wifi, FB_WIFI_SAVE);
+}
+
+void fb_wifi_down(fb_wifi_t *wifi) {
+    if (wifi->state == FB_WIFI_SETUP) return;
+    if (!wifi->proven && ++wifi->failures >= TRIES_OF_NEW_WIFI) {
+        give_back(wifi);
+        wifi->refused = true;
+        fb_wifi_open_setup(wifi);
+        return;
+    }
+    /* A Wi-Fi that has worked is waited for, however long it is away. */
+    join(wifi);
+}
+
+void fb_wifi_open_setup(fb_wifi_t *wifi) {
+    if (wifi->state == FB_WIFI_SETUP) return;
+    wifi->state = FB_WIFI_SETUP;
+    command(wifi, FB_WIFI_OPEN_SETUP);
+}
+
+void fb_wifi_leave_setup(fb_wifi_t *wifi) {
+    /* Opened while a new Wi-Fi was still being tried: back to the old one. */
+    give_back(wifi);
+    if (wifi->state != FB_WIFI_SETUP || !wifi->proven) return;
+    wifi->refused = false;
+    command(wifi, FB_WIFI_CLOSE_SETUP);
+    join(wifi);
+}
+
+bool fb_wifi_next_command(fb_wifi_t *wifi, fb_wifi_command_t *next) {
+    if (wifi->command_count == 0) return false;
+    *next = wifi->commands[0];
+    wifi->command_count--;
+    memmove(wifi->commands, wifi->commands + 1,
+            (size_t)wifi->command_count * sizeof(wifi->commands[0]));
+    return true;
+}
+
+/* -- The Wi-Fi in reach -- */
+
+/* The font has no other letters, and anyone near may have chosen the name. */
+static bool can_be_shown(const char *text) {
+    if (!text[0] || strlen(text) >= FB_WIFI_SSID_MAX) return false;
+    for (; *text; text++)
+        if (*text < ' ' || *text > '~') return false;
+    return true;
+}
+
+void fb_wifi_add_network(fb_wifi_network_t *list, int *count, const char *ssid,
+                         int strength, bool open) {
+    if (!can_be_shown(ssid)) return;
+    for (int i = 0; i < *count; i++) {
+        if (strcmp(list[i].ssid, ssid) != 0) continue;
+        if (list[i].strength >= strength) return;
+        memmove(&list[i], &list[i + 1], (size_t)(*count - i - 1) * sizeof(list[0]));
+        (*count)--;
+        break;
+    }
+    int at = 0;
+    while (at < *count && list[at].strength >= strength) at++;
+    if (at == FB_WIFI_NETWORKS_MAX) return;
+    if (*count == FB_WIFI_NETWORKS_MAX) (*count)--;
+    memmove(&list[at + 1], &list[at], (size_t)(*count - at) * sizeof(list[0]));
+    strcpy(list[at].ssid, ssid);
+    list[at].strength = strength;
+    list[at].open = open;
+    (*count)++;
 }

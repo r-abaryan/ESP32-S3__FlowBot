@@ -56,6 +56,18 @@ Orientation: the glass is portrait-native (240×320). Firmware/simulator
 default to **320×240 landscape** by rotating in the driver (ILI9341
 MADCTL) — `--portrait` keeps the native orientation.
 
+## Reported by others who run this board
+
+From the [Tessera project's ES3C28P notes](https://github.com/MaxGramser/homeassistant_espscreen/pull/485),
+tried on real boards. Not checked on ours yet; the drivers follow them.
+
+- The panel needs its colours inverted (`0x21`) and BGR order.
+  [xiaozhi's board file](https://github.com/78/xiaozhi-esp32/pull/2179) says the same.
+- The touch chip works with its reset pin left alone. At 400 kHz it reported
+  random touches, at 100 kHz it was right.
+- On a computer's USB port one board could not join Wi-Fi; on its own power
+  supply it could.
+
 ## Verify on arrival (do not guess beyond vendor docs)
 
 - [ ] Physical unit matches ES3C28P/N16R8 (flash/PSRAM probing, silkscreen)

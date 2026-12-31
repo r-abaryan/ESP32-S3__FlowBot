@@ -39,6 +39,11 @@ typedef struct {
     bool blink_enabled;     /* Set false only for tests/portraits. */
 } fb_config_t;
 
+/* How far the eyes move when they look all the way to one side, as a part of
+ * the screen's shorter side. They stay on the screen, upright or on its side. */
+#define FB_GAZE_X 0.13f
+#define FB_GAZE_Y 0.045f
+
 /*
  * Resolved expression for one frame. All float fields are normalised:
  * openness 0..1, gaze -1..1, curve -1 (frown) .. +1 (smile), etc.
@@ -47,7 +52,7 @@ typedef struct {
     float eye_openness;        /* Smoothed base openness, 0..1. */
     float blink_factor;        /* 1 = eyes fully as open as base, 0 = shut. */
     float eye_open_effective;  /* eye_openness * blink_factor (use to draw). */
-    float gaze_x, gaze_y;      /* -1..1 pupil offset. */
+    float gaze_x, gaze_y;      /* -1..1: where the eyes look, FB_GAZE_X/Y */
     float pupil_scale;         /* ~0.6..1.4 */
     float brow_raise;          /* -1 lowered/furrowed .. +1 raised. */
     float brow_angle;          /* -1..+1, inner brow ends up (+) / down (-). */

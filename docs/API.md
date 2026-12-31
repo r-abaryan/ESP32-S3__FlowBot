@@ -1,86 +1,108 @@
-# FlowBot <-> FlowSynt API contract — protocol v1 (proposed)
+# Device messages, protocol v1
 
-Status: **proposed contract**, implemented by the mock backend
-(`tools/mock_backend.py`) and the simulator/firmware message names
-(`include/flowbot/protocol.h`). It does **not** assume any existing
-FlowSynt endpoints; the real service must adopt or adapt these.
+What a FlowBot device and FlowSynt say to each other. The exact shapes are in
+`schemas/protocol-v1.schema.json`, and `schemas/examples-v1.json` holds examples
+that the tests on both sides read. `tools/mock_backend.py` is a stand-in for FlowSynt.
 
-- Version field: every WebSocket message carries `"v": 1`.
-- Errors (HTTP): `{"error": {"code": "<snake_case>", "message": "<text>"}}` with a matching HTTP status.
-- Auth: device pairing exchanges a one-time pairing code for `device_id` + access/refresh tokens; then `Authorization: Bearer <access_token>` on **every** HTTP and WebSocket request. `?token=` is **refused** (URLs leak into logs) — the mock returns 401 and contract tests assert it. Tokens are runtime-provisioned secrets — never commit them. Refresh tokens are single-use/rotated — rotation also invalidates every prior access token atomically; `POST …/auth/revoke` kills a device's tokens **and closes its live WebSocket**.
+Two addresses: one to pair, one to stay connected. Both are HTTPS on the real
+service. The stand-in speaks plain HTTP and WebSocket on this computer only.
 
-Machine-readable contract: `schemas/protocol-v1.schema.json` (shared by mock + tests). `tests/test_protocol_contract.py` validates live mock payloads against it.
+## Pair: `POST /api/devices/pair`
 
-**Validation (mock, v1):** request bodies are strict — unknown fields, wrong
-JSON types (incl. booleans where integers are required), out-of-range
-`battery_percent`, unknown `state`/`priority`/`risk`/`format` values,
-non-string pairing/refresh tokens, and empty `prompt`/`pairing_code` are
-rejected with structured 400 `{"error":{"code":"bad_request"|"bad_status"|"bad_capabilities",…}}`.
-`battery_percent: null` is accepted (schema allows it: "unknown yet").
-HTTP bodies are capped at 1 MiB; oversized `Content-Length` is refused
-immediately (400 `bad_json`) without reading the body. Duplicate JSON keys
-follow Python `json` last-wins semantics (documented, not relied upon).
-`GET …/status` returns the stored record including server-added
-`device_id`/`updated_at` (schema `statusResponse`); `statusBody` constrains
-only the request.
+The owner presses "Add device" in FlowSynt and gets a code such as `WDJB-MJHT`.
+They type it on the device's Wi-Fi page. The device sends it once it is online:
 
-## HTTP (mock base: `http://127.0.0.1:8765`)
+```json
+{"code": "WDJB-MJHT", "board": "ES3C28P", "firmware": "0.2.0"}
+```
 
-| Method & path | Purpose | Notes |
+| Answer | Meaning | What the device does |
 |---|---|---|
-| `GET /health` | Liveness | No auth |
-| `POST /api/v1/devices/pair` | Pair with `{pairing_code, device_name}` | Mock default code `246810` (override: `FLOWBOT_MOCK_PAIRING_CODES`) → `{device_id, access_token, refresh_token, …}`; bad code → 401 `invalid_pairing_code` |
-| `POST /api/v1/devices/{id}/auth/refresh` | Exchange refresh token | Body `{refresh_token}` → newrotated token pair (old refresh token is single-use) |
-| `POST /api/v1/devices/{id}/auth/revoke` | Revoke device credentials | Kills access+refresh tokens; device must re-pair |
-| `POST/GET /api/v1/devices/{id}/capabilities` | Capability discovery | Device reports `{display,audio,protocol}`; reused hardware-agnostic across boards |
-| `POST/GET /api/v1/devices/{id}/config` | Device config snapshot | `{name,eye_color,voice,agent_id}`; server stays authoritative for agent assignment |
-| `POST /api/v1/devices/{id}/status` | Device posts status/health | Auth as device |
-| `GET /api/v1/devices/{id}/status` | Read device status | |
-| `GET /api/v1/devices/{id}/agent` | Assigned agent status | 404 `not_found` if unknown device |
-| `POST /api/v1/devices/{id}/voice/sessions` | Create voice session | `{language?, …}` → `{session_id, …}` |
-| `POST /api/v1/devices/{id}/voice/sessions/{sid}/transcribe` | Mock ASR | Body `{text, language?}` → `{session_id, transcript, language, confidence: 0.99, mock: true}`. Real backend decodes the streamed audio instead. |
-| `POST /api/v1/devices/{id}/tasks` / `GET …/tasks/{task_id}` | Agent tasks | |
-| `POST /api/v1/devices/{id}/notifications` / `GET …/notifications` | Notifications create/list | |
-| `POST /api/v1/devices/{id}/notifications/{nid}/ack` | Acknowledge | |
-| `POST /api/v1/devices/{id}/approvals` | Create approval request | Preserves FlowSynt permission/approval semantics — device only presents/decides, never bypasses |
-| `GET /api/v1/devices/{id}/approvals/{aid}` | Read approval | |
-| `POST /api/v1/devices/{id}/approvals/{aid}/decision` | Decide `{decision: "approve"|"deny"}` | → 200 approval (`status: approved|denied`, `decided_at`); re-decide → **409** |
+| 201 `{"device_id", "key", "name"}` | Paired. The key is given this once | Saves the key, forgets the code, connects |
+| 400, 404 `{"error"}` | Incomplete, or the code is wrong, used or expired | Asks for a new code |
+| 429 `{"error"}` | Too many wrong codes, or too many requests | Waits, then asks for a new code |
+| Anything else, or no answer | FlowSynt could not be reached | Tries again, waiting longer each time |
 
-Unknown route → 404 `{"error":{"code":"not_found",…}}`; malformed JSON body → 400 `bad_json`.
+**A device that is already paired** sends its present key along, in the header
+`Authorization: Bearer <key>` as for connecting, and never in the body. FlowSynt
+then knows which device moves, and ends its old key. A device without a key sends
+no such header.
 
-## WebSocket (`GET /ws`, `Authorization: Bearer` header only — no credentials in URLs)
+- Only the code decides. A key that is old, unknown or already removed is ignored,
+  and never the reason for a refusal.
+- The old key ends once the new pairing has worked. A refused code changes nothing:
+  the device connects again with the key it had.
+- The device ends its old connection before it pairs, so that the 4401 for the old
+  key cannot reach the new one. It keeps the old key until the new one has arrived.
+- If the answer is lost, the old key may have ended already. The device then gets a
+  401, says that it was removed, and asks for a new code.
+- The device follows no redirect with its key.
 
-Container: `{"v": 1, "type": "<type>", …}`. Names are defined once in
-`include/flowbot/protocol.h` (`FB_MSG_*`) so firmware, simulator and
-backend cannot drift.
+FlowSynt ignores the header until its own update is released.
 
-Device → server: `ping`, `voice.start`, `voice.audio`, `voice.end`, `approval.decision`
+Capitals, spaces and the dash in a code do not matter. It works once and for 15
+minutes. If the answer is lost the code is used up: the owner makes a new one, and
+pairing again replaces the device.
 
-Reserved names (`agent.assignment`, `device.config`) are **not** in v1: they
-were removed from `wsEnvelope` in the 2026-12-27 review so the schema, this
-document and `protocol.h` name exactly the same set. Reintroduce only with a
-protocol version bump.
+## Connect: WebSocket `/api/devices/connect`
 
-WebSocket rules (mock-enforced, required of any real peer): client frames
-MUST be masked (RFC 6455); a single frame/document is capped at 1 MiB;
-fragmented messages (FIN=0 + continuation) are reassembled up to the cap;
-`ping` is answered with a `pong` echoing the payload; `close` is echoed;
-binary frames are refused with an `error` frame (v1 text contract only);
-messages with `v != 1` get `{"type":"error","code":"unsupported_version"}`
-and the connection survives; after revocation or refresh rotation the old
-connection is dropped (no further pongs/pushes).
+The key goes in the header `Authorization: Bearer <key>`, never in the address:
+addresses end up in logs.
 
-Server → device: `hello_ack`, `pong`, `voice.ready`, `voice.transcript`, `agent.state` (carries a state name parseable by `fb_agent_state_from_name`), `notification`, `approval.request`, `approval.decided`, `approval.decision_received`, `error`
+| What happens | Meaning | What the device does |
+|---|---|---|
+| 401, or closed with 4401 | The owner removed the device | Deletes the key and asks to be paired |
+| Closed with 4409 | Another connection took over. This device may still be paired | Nothing, if it opened that one. Otherwise tries again |
+| 429 | More than 21 connections in a minute with one key, or 100 from one address. A working device makes at most 12 | Keeps the key and tries again, waiting longer each time |
+| Closed with 1008 or 1009 | More than 60 messages in a minute, over all its connections, or one that was too long | Keeps the key and tries again, waiting longer each time |
+| Anything else | The network, or an update of FlowSynt | Keeps the key and tries again, waiting longer each time |
 
-## Client mapping
+The device sends the WebSocket's own ping. A connection whose pings are not
+answered is dead: close it and connect again. There is no ping message.
 
-- `agent.state` / voice lifecycle → `fb_state_t` face states (`idle`, `listening`, `thinking`, `speaking`, `approval`, `success`, `error`)
-- `approval.request` → `approval` face + on-screen Approve/Deny (touch); decision goes back as `approval.decision` (WS) or the HTTP decision endpoint
-- Notifications/tasks/status are data-only; they must never block the animation loop
+Every message is a text frame with one JSON object, with `"v": 1` and a `type`.
+**Ignore fields and types you do not know**, so either side can add some without
+breaking the other.
 
-## Open items for real FlowSynt
+### From FlowSynt
 
-1. Real base URL(s) + `wss://` endpoint; TLS/cert strategy on ESP32-S3.
-2. Whether pairing is code-based as mocked, and token lifetimes/rotation.
-3. Audio format for real streaming (PCM vs Opus), sample rate, chunking, and interruption/VAD semantics.
-4. Wake-word expectation for first hardware slice (push-to-talk assumed until decided).
+| `type` | Fields | When |
+|---|---|---|
+| `hello_ack` | `device_id`, `name` (the FlowBot's) | First, once connected |
+| `agent.state` | `state`, `text` | Next, and each time it changes |
+| `notification` | `id`, `kind` (`finished`, `partial`, `failed`), `text` | When a task ends, after the `agent.state` that says so. The device shows it until the next state or a touch; `finished` for eight seconds at most |
+| `error` | `code` (`bad_message`, `unknown_type`, `unsupported_version`) | After a message it did not take. The connection stays open |
+
+| `state` | `text` | The FlowBot |
+|---|---|---|
+| `thinking` | Working | works on a task |
+| `approval` | Waiting for you | waits for the owner's decision or answer |
+| `idle` | Paused, Stopped or Ready | does nothing |
+
+The texts never name a task, a file or a person: anyone in the room can read the
+screen. A device that was away gets the state as it is now, not the notices it missed.
+
+### From the device
+
+| `type` | Fields | When |
+|---|---|---|
+| `hello` | `board`, `firmware`, `battery` (percent, or null) | Once connected |
+
+`hello_ack` names the device it answers: a device that gets another's name,
+or no answer within 10 seconds, closes the connection and reconnects with
+its usual growing waits.
+
+A message is at most 1,024 bytes. `board` and `firmware` have 1 to 40 characters of
+printable ASCII, also when pairing.
+
+## What a device never does
+
+- **It never approves.** It shows that the FlowBot waits. The owner decides on the
+  website, in Telegram or in Slack: anyone can touch a device.
+- **It never says what the FlowBot should do.**
+- **It never holds a FlowSynt sign-in, or a key of a model provider.** Its own key
+  only shows the state, until the owner removes the device.
+
+## Later, not in v1
+
+Voice, and commands from the FlowBot to the device.

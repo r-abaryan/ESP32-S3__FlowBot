@@ -1,6 +1,6 @@
 /* Bounded WebSocket message reassembly — hardware-independent.
  *
- * Two layerings must both be honoured (GPT review of PR #2):
+ * Two layerings must both be honoured:
  *  1. Transport chunking (esp_websocket_client 1.9 WEBSOCKET_EVENT_DATA):
  *     one logical fragment may be delivered across several events.
  *     Each event carries payload_offset (absolute offset of this chunk
@@ -14,8 +14,7 @@
  *     previous chunk, and only the frame with fin=1 completes it.
  *
  * This module is shared by the firmware transport and host tests. The
- * sink (fb_client_handle_ws_message) runs only on a validated complete
- * message.
+ * callback runs only on a validated complete message.
  */
 #ifndef FLOWBOT_WS_REASM_H
 #define FLOWBOT_WS_REASM_H
@@ -26,7 +25,7 @@
 extern "C" {
 #endif
 
-#define FB_WS_REASM_MAX 98304 /* 96 KiB bounded message */
+#define FB_WS_REASM_MAX 2048 /* a message of docs/API.md has 1,024 bytes at most */
 #define FB_WS_REASM_ERROR_MAX 24
 
 typedef void (*fb_ws_complete_fn)(void *ctx, int opcode, const char *data,

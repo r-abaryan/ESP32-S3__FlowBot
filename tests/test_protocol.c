@@ -17,21 +17,10 @@ static int checks = 0, failures = 0;
 } while (0)
 
 static void test_wire_names(void) {
-    /* Message-type literals are the contract (docs/API.md). */
-    CHECK(strcmp(FB_MSG_PING, "ping") == 0, "FB_MSG_PING");
-    CHECK(strcmp(FB_MSG_VOICE_START, "voice.start") == 0, "FB_MSG_VOICE_START");
-    CHECK(strcmp(FB_MSG_VOICE_AUDIO, "voice.audio") == 0, "FB_MSG_VOICE_AUDIO");
-    CHECK(strcmp(FB_MSG_VOICE_END, "voice.end") == 0, "FB_MSG_VOICE_END");
-    CHECK(strcmp(FB_MSG_APPROVAL_DECISION, "approval.decision") == 0, "FB_MSG_APPROVAL_DECISION");
+    CHECK(strcmp(FB_MSG_HELLO, "hello") == 0, "FB_MSG_HELLO");
     CHECK(strcmp(FB_MSG_HELLO_ACK, "hello_ack") == 0, "FB_MSG_HELLO_ACK");
-    CHECK(strcmp(FB_MSG_PONG, "pong") == 0, "FB_MSG_PONG");
-    CHECK(strcmp(FB_MSG_VOICE_READY, "voice.ready") == 0, "FB_MSG_VOICE_READY");
-    CHECK(strcmp(FB_MSG_VOICE_TRANSCRIPT, "voice.transcript") == 0, "FB_MSG_VOICE_TRANSCRIPT");
     CHECK(strcmp(FB_MSG_AGENT_STATE, "agent.state") == 0, "FB_MSG_AGENT_STATE");
     CHECK(strcmp(FB_MSG_NOTIFICATION, "notification") == 0, "FB_MSG_NOTIFICATION");
-    CHECK(strcmp(FB_MSG_APPROVAL_REQUEST, "approval.request") == 0, "FB_MSG_APPROVAL_REQUEST");
-    CHECK(strcmp(FB_MSG_APPROVAL_DECIDED, "approval.decided") == 0, "FB_MSG_APPROVAL_DECIDED");
-    CHECK(strcmp(FB_MSG_APPROVAL_RECEIVED, "approval.decision_received") == 0, "FB_MSG_APPROVAL_RECEIVED");
     CHECK(strcmp(FB_MSG_ERROR, "error") == 0, "FB_MSG_ERROR");
     CHECK(FB_PROTOCOL_VERSION == 1, "protocol version is 1");
 }
@@ -47,9 +36,11 @@ static void test_state_round_trip(void) {
         fb_state_t out = FB_STATE_ERROR;
         CHECK(fb_state_from_name(names[i], &out) && out == (fb_state_t)i,
               "fb_state_from_name round-trip");
+        /* agent.state has only three of them (docs/API.md). */
+        bool agent = i == FB_STATE_IDLE || i == FB_STATE_THINKING || i == FB_STATE_APPROVAL;
         fb_state_t aout = FB_STATE_ERROR;
-        CHECK(fb_agent_state_from_name(names[i], &aout) && aout == (fb_state_t)i,
-              "fb_agent_state_from_name round-trip");
+        CHECK(fb_agent_state_from_name(names[i], &aout) == agent, "an agent state or not");
+        CHECK(aout == (agent ? (fb_state_t)i : FB_STATE_ERROR), "and its face");
     }
 }
 

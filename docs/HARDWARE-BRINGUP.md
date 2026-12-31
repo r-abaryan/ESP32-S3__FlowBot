@@ -68,30 +68,27 @@ Tick per `board_es3c28p.h` (all **[D]** until here):
        timing measured (full 153,600B frame ____ ms; target ≥30 FPS)
 3. [ ] LVGL view enabled (`FB_HAVE_LVGL`, pinned LVGL ____): face
        glyphs on glass, blink + all 7 states stepped by log command
-4. [ ] Touch HAL (FT6336G): PTT button hit-test on glass for 60 s
+4. [ ] Touch HAL (FT6336G): the screen tapped for 60 s
        without I2C errors; INT polling vs poll interval decided
 5. [ ] Audio HAL (ES8311+SC8002B): loopback beep, mic level metering,
        16kHz mono PCM16 end-to-end (voice machine counters advance)
 6. [ ] Power HAL: battery % vs multimeter at ≥3 voltages; USB/charging
        flags correct; low-battery face dimming (if implemented)
 
-## 6. Network & security bring-up (mock first)
+## 6. Network
 
-- [ ] Wi-Fi join with runtime-provisioned credentials (never committed);
-      NTP/TLS time source chosen ____
-- [ ] HTTPS + `wss://` to **mock** with Bearer header; pairing →
-      refresh rotation → revoke flow from device; revoke kills live WS
-- [ ] TLS verification ON with correct CA; cert-expiry behaviour logged
-- [ ] Reconnect/backoff: kill mock mid-voice-turn, restore, device
-      recovers without reboot; airplane-mode soak 10 min
-- [ ] Credentials survive reboot via NVS (encrypted partition decision
-      ____); `sdkconfig.defaults` still contains no secrets (audit)
+Done with `docs/FIRST-BOOT-HARDWARE-VALIDATION.md` §5 to §7, then:
+
+- [ ] The connection stays up for an hour without use
+- [ ] An address with a self-signed certificate is refused (build with
+      another `FB_BACKEND_URL`): ____
+- [ ] Certificate dates are not checked (ESP-IDF's default, because the
+      board has no clock at start). Decide whether to set the clock first ____
+- [ ] `sdkconfig.defaults` still contains no secrets
 
 ## 7. Reliability sign-off
 
-- [ ] Watchdogs on face/net tasks (panic = logged restart reason)
-- [ ] OTA: dual-bank update via mock endpoint + deliberate bad-image
-      rollback to previous bank proven on this unit
+- [ ] Updates over the air: not built. Decide how a device gets them
 - [ ] 1-hour idle soak: no heap leak trend, no task starvation
       (face tick jitter ____ ms max)
 - [ ] Frame rate recorded: ____ FPS sustained (claim only this number)

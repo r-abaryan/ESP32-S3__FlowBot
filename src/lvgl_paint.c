@@ -48,6 +48,7 @@ typedef struct {
     float w_pill, w_arc, w_x;
     float w_smile, w_dots, w_wave, w_q, w_check;
     float bg_r, bg_g, bg_b;
+    float look_x, look_y; /* where the eyes look, in pixels */
     int W, H;
 } layout_t;
 
@@ -84,6 +85,8 @@ static void resolve(const fb_face_params_t *p, const fb_config_t *config,
     L->w_check = weight(p->mouth_check_w);
     if (L->w_smile + L->w_dots + L->w_wave + L->w_q + L->w_check < 0.01f)
         L->w_smile = 1.0f;
+    L->look_x = clampf(p->gaze_x, -1.0f, 1.0f) * L->min_dim * FB_GAZE_X;
+    L->look_y = clampf(p->gaze_y, -1.0f, 1.0f) * L->min_dim * FB_GAZE_Y;
     L->bg_r = p->bg_r; L->bg_g = p->bg_g; L->bg_b = p->bg_b;
 }
 
@@ -116,12 +119,13 @@ fb_dirty_rect_t fb_painter_glyph_bbox(int width, int height,
     resolve(p, config, width, height, &L);
     float pupil = clampf(p->pupil_scale, 0.0f, 1.5f);
     for (int side = 0; side < 2; side++) {
-        float ex = L.cx + (side == 0 ? -L.gap : L.gap);
-        float ey = L.eye_y + (side == 0 ? -L.tilt : L.tilt) * L.min_dim * 0.02f;
+        float ex = L.cx + (side == 0 ? -L.gap : L.gap) + L.look_x;
+        float ey = L.eye_y + (side == 0 ? -L.tilt : L.tilt) * L.min_dim * 0.02f + L.look_y;
         if (L.w_pill > 0.01f) {
             float rx = L.min_dim * 0.062f * L.eye_size;
             float ry_full = L.min_dim * (0.145f + 0.045f * pupil) * L.eye_size;
             float ry = ry_full * (0.10f + 0.90f * L.open);
+            if (ry < rx) ry = rx;
             /* halo uses 2.1x/1.25x radii; blink squashes toward a dot */
             bbox_grow(&b, ex - rx * 2.1f - L.thick, ey - ry * 1.25f - L.thick,
                       ex + rx * 2.1f + L.thick, ey + ry * 1.25f + L.thick,
@@ -138,7 +142,6 @@ fb_dirty_rect_t fb_painter_glyph_bbox(int width, int height,
             bbox_grow(&b, ex - s - L.thick, ey - s - L.thick,
                       ex + s + L.thick, ey + s + L.thick, width, height);
         }
-        /* gaze offsets are small; the +8 px margin covers them */
     }
     {
         float mtop = L.my, mbot = L.my;
@@ -217,33 +220,78 @@ static uint16_t blend565(uint16_t dst, uint16_t fg, float a) {
     return (uint16_t)((r << 11) | (g << 5) | bl);
 }
 
+/* blend565() with one colour and strength, worked out once for every level. */
+typedef struct { uint16_t r[32], g[64], b[32]; } mix_t;
+
+static mix_t mix_of(uint16_t fg, float a) {
+    mix_t m;
+    for (int i = 0; i < 64; i++) {
+        uint16_t mixed = blend565((uint16_t)((i & 31) << 11 | i << 5 | (i & 31)), fg, a);
+        m.g[i] = mixed & 0x07E0;
+        if (i < 32) { m.r[i] = mixed & 0xF800; m.b[i] = mixed & 0x001F; }
+    }
+    return m;
+}
+
+static uint16_t mix(const mix_t *m, uint16_t dst) {
+    return (uint16_t)(m->r[dst >> 11] | m->g[(dst >> 5) & 63] | m->b[dst & 31]);
+}
+
 static void blend_px(buf_t b, int x, int y, uint16_t fg, float a) {
     if (x < 0 || y < 0 || x >= b.W || y >= b.H || a <= 0.0f) return;
     size_t o = (size_t)y * (size_t)b.W + (size_t)x;
     b.px[o] = blend565(b.px[o], fg, a);
 }
 
-/* Background row: vertical gradient + vignette, exactly like render.c. */
-static void bg_row(buf_t b, int y, float bg_r, float bg_g, float bg_b) {
-    if (y < 0 || y >= b.H) return;
-    float f = (float)y / (float)(b.H > 1 ? b.H - 1 : 1);
-    float mul = 1.18f - 0.45f * f;
-    uint16_t *row = b.px + (size_t)y * (size_t)b.W;
-    for (int x = 0; x < b.W; x++) {
-        float vx = ((float)x / (float)b.W - 0.5f) * 2.0f;
-        float vy = (f - 0.5f) * 2.0f;
-        float vig = 1.0f - 0.20f * (vx * vx + vy * vy) * 0.5f;
-        row[x] = rgb565((bg_r * mul * 0.55f + 0.035f) * vig,
-                        (bg_g * mul * 0.55f + 0.045f) * vig,
-                        (bg_b * mul * 0.55f + 0.070f) * vig);
+typedef struct { int W; float vy, mul, r, g, b; } bg_t; /* of one row */
+
+static uint16_t bg_px(const bg_t *bg, int x) {
+    float vx = ((float)x / (float)bg->W - 0.5f) * 2.0f;
+    float vig = 1.0f - 0.20f * (vx * vx + bg->vy * bg->vy) * 0.5f;
+    return rgb565((bg->r * bg->mul * 0.55f + 0.035f) * vig,
+                  (bg->g * bg->mul * 0.55f + 0.045f) * vig,
+                  (bg->b * bg->mul * 0.55f + 0.070f) * vig);
+}
+
+/* Between two known pixels on one side of the middle. The colour changes in
+ * one direction there, so when both are equal, everything between them is:
+ * a few pixels are worked out instead of all. */
+static void bg_between(const bg_t *bg, uint16_t *row, int x0, int x1) {
+    if (row[x0] == row[x1]) {
+        for (int x = x0 + 1; x < x1; x++) row[x] = row[x0];
+    } else if (x1 - x0 > 1) {
+        int half = (x0 + x1) / 2;
+        row[half] = bg_px(bg, half);
+        bg_between(bg, row, x0, half);
+        bg_between(bg, row, half, x1);
     }
 }
 
+static void bg_side(const bg_t *bg, uint16_t *row, int x0, int x1) {
+    row[x0] = bg_px(bg, x0);
+    row[x1] = bg_px(bg, x1);
+    bg_between(bg, row, x0, x1);
+}
+
+/* Background row, x0..x1: vertical gradient + vignette, exactly like render.c. */
+static void bg_row(buf_t b, int y, int x0, int x1,
+                   float bg_r, float bg_g, float bg_b) {
+    if (y < 0 || y >= b.H) return;
+    float f = (float)y / (float)(b.H > 1 ? b.H - 1 : 1);
+    float mul = 1.18f - 0.45f * f;
+    float vy = (f - 0.5f) * 2.0f;
+    uint16_t *row = b.px + (size_t)y * (size_t)b.W;
+    bg_t bg = {b.W, vy, mul, bg_r, bg_g, bg_b};
+    /* The colour only gets darker from the middle to each side. */
+    int middle = b.W / 2;
+    if (x0 < middle) bg_side(&bg, row, x0, x1 < middle ? x1 : middle - 1);
+    if (x1 >= middle) bg_side(&bg, row, x0 > middle ? x0 : middle, x1);
+}
+
 static void paint_bg(buf_t b, float bg_r, float bg_g, float bg_b,
-                     int y0, int y1) {
-    if (y0 < 0) y0 = 0;
-    if (y1 >= b.H) y1 = b.H - 1;
-    for (int y = y0; y <= y1; y++) bg_row(b, y, bg_r, bg_g, bg_b);
+                     const fb_dirty_rect_t *in) {
+    for (int y = in->y0; y <= in->y1; y++)
+        bg_row(b, y, in->x0, in->x1, bg_r, bg_g, bg_b);
 }
 
 static void fill_ellipse(buf_t b, float cx, float cy, float rx, float ry,
@@ -251,48 +299,102 @@ static void fill_ellipse(buf_t b, float cx, float cy, float rx, float ry,
     if (rx < 0.5f || ry < 0.5f || alpha <= 0.0f) return;
     int x0 = (int)floorf(cx - rx - 1), x1 = (int)ceilf(cx + rx + 1);
     int y0 = (int)floorf(cy - ry - 1), y1 = (int)ceilf(cy + ry + 1);
-    for (int y = y0; y <= y1; y++)
+    /* Most pixels are clearly inside or outside: only the ones near the edge
+     * need the exact distance, whose divisions are slow on the device. */
+    const float per_rx = 1.0f / rx, per_ry = 1.0f / ry;
+    const mix_t full = mix_of(fg, alpha);
+    for (int y = y0; y <= y1; y++) {
+        const float qy = ((float)y - cy) * per_ry;
         for (int x = x0; x <= x1; x++) {
+            float qx = ((float)x - cx) * per_rx;
+            float q = qx * qx + qy * qy;
+            if (q > 1.26f) continue;
+            if (q < 0.99f) {
+                if (x < 0 || y < 0 || x >= b.W || y >= b.H) continue;
+                uint16_t *px = &b.px[(size_t)y * (size_t)b.W + (size_t)x];
+                *px = mix(&full, *px);
+                continue;
+            }
             float dx = ((float)x - cx) / rx, dy = ((float)y - cy) / ry;
             float d = dx * dx + dy * dy;
             if (d <= 1.0f) blend_px(b, x, y, fg, alpha);
             else if (d < 1.25f) blend_px(b, x, y, fg, alpha * (1.25f - d) / 0.25f);
         }
+    }
 }
 
-static void stroke_line(buf_t b, float x0, float y0, float x1, float y1,
-                        float thick, uint16_t fg, float alpha) {
-    if (alpha <= 0.0f) return;
+static void stroke_with(buf_t b, float x0, float y0, float x1, float y1,
+                        float thick, uint16_t fg, float alpha, const mix_t *full,
+                        bool soft_edge) {
     float len = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
     int steps = (int)(len * 2) + 1;
     float rad = thick * 0.5f;
+    /* As in fill_ellipse: the slow root only for pixels near the edge. */
+    const float inside = rad * rad * 0.99f, reach = soft_edge ? rad + 1 : rad,
+                outside = reach * reach * 1.01f;
     for (int i = 0; i <= steps; i++) {
         float t = steps ? (float)i / (float)steps : 0;
         float cx = x0 + (x1 - x0) * t, cy = y0 + (y1 - y0) * t;
         int x0b = (int)(cx - rad - 1), x1b = (int)(cx + rad + 1);
         int y0b = (int)(cy - rad - 1), y1b = (int)(cy + rad + 1);
-        for (int y = y0b; y <= y1b; y++)
+        if (x0b < 0) x0b = 0;
+        if (y0b < 0) y0b = 0;
+        if (x1b >= b.W) x1b = b.W - 1;
+        if (y1b >= b.H) y1b = b.H - 1;
+        for (int y = y0b; y <= y1b; y++) {
+            uint16_t *row = b.px + (size_t)y * (size_t)b.W;
+            const float dy2 = ((float)y - cy) * ((float)y - cy);
             for (int x = x0b; x <= x1b; x++) {
-                float d = sqrtf(((float)x - cx) * ((float)x - cx) +
-                                ((float)y - cy) * ((float)y - cy));
+                if (row[x] == fg) continue; /* it cannot change any more */
+                float square = ((float)x - cx) * ((float)x - cx) + dy2;
+                if (square > outside) continue;
+                if (square < inside) { row[x] = mix(full, row[x]); continue; }
+                float d = sqrtf(square);
                 if (d <= rad) blend_px(b, x, y, fg, alpha);
-                else if (d < rad + 1) blend_px(b, x, y, fg, alpha * (rad + 1 - d));
+                else if (d < reach) blend_px(b, x, y, fg, alpha * (rad + 1 - d));
             }
+        }
     }
 }
 
-static void stroke_arc(buf_t b, float cx, float cy, float rx, float ry,
-                       float a0_deg, float a1_deg, float thick,
-                       uint16_t fg, float alpha) {
+static void stroke_line(buf_t b, float x0, float y0, float x1, float y1,
+                        float thick, uint16_t fg, float alpha) {
+    if (alpha <= 0.0f) return;
+    const mix_t full = mix_of(fg, alpha);
+    stroke_with(b, x0, y0, x1, y1, thick, fg, alpha, &full, true);
+}
+
+static void arc_with(buf_t b, float cx, float cy, float rx, float ry,
+                     float a0_deg, float a1_deg, float thick,
+                     uint16_t fg, float alpha, bool soft_edge) {
+    if (alpha <= 0.0f) return;
+    const mix_t full = mix_of(fg, alpha);
     const float d2r = FB_PAINTER_PI / 180.0f;
     int steps = 40;
     float px = cx + rx * cosf(a0_deg * d2r), py = cy + ry * sinf(a0_deg * d2r);
     for (int i = 1; i <= steps; i++) {
         float a = (a0_deg + (a1_deg - a0_deg) * (float)i / (float)steps) * d2r;
         float x = cx + rx * cosf(a), y = cy + ry * sinf(a);
-        stroke_line(b, px, py, x, y, thick, fg, alpha);
+        stroke_with(b, px, py, x, y, thick, fg, alpha, &full, soft_edge);
         px = x; py = y;
     }
+}
+
+static void stroke_arc(buf_t b, float cx, float cy, float rx, float ry,
+                       float a0_deg, float a1_deg, float thick,
+                       uint16_t fg, float alpha) {
+    arc_with(b, cx, cy, rx, ry, a0_deg, a1_deg, thick, fg, alpha, true);
+}
+
+/* An arc over its own faint glow. An opaque arc hides the glow except at the
+ * edge, so its inside goes first and the glow leaves those pixels alone. */
+static void glowing_arc(buf_t b, float cx, float cy, float rx, float ry,
+                        float a0_deg, float a1_deg, float thick,
+                        uint16_t fg, float alpha) {
+    if (alpha >= 1.0f)
+        arc_with(b, cx, cy, rx, ry, a0_deg, a1_deg, thick, fg, alpha, false);
+    stroke_arc(b, cx, cy, rx, ry, a0_deg, a1_deg, thick, fg, 0.18f * alpha);
+    stroke_arc(b, cx, cy, rx, ry, a0_deg, a1_deg, thick, fg, alpha);
 }
 
 /* Background quanta: the framebuffer can only represent RGB565 levels,
@@ -347,16 +449,14 @@ bool fb_painter_update(fb_painter_t *painter, uint16_t *pixels,
     }
 
     /* Repaint background inside the dirty rect only (quantized tint:
-     * rows outside the dirty rect keep bit-identical values). */
-    paint_bg(b, qbg_r, qbg_g, qbg_b, dirty.y0, dirty.y1);
+     * pixels outside the dirty rect keep bit-identical values). */
+    paint_bg(b, qbg_r, qbg_g, qbg_b, &dirty);
 
     /* Eyes. */
     float pupil = clampf(params->pupil_scale, 0.0f, 1.5f);
     for (int side = 0; side < 2; side++) {
-        float ex = L.cx + (side == 0 ? -L.gap : L.gap) +
-                   params->gaze_x * L.min_dim * 0.018f;
-        float ey = L.eye_y + (side == 0 ? -L.tilt : L.tilt) * L.min_dim * 0.02f +
-                   params->gaze_y * L.min_dim * 0.012f;
+        float ex = L.cx + (side == 0 ? -L.gap : L.gap) + L.look_x;
+        float ey = L.eye_y + (side == 0 ? -L.tilt : L.tilt) * L.min_dim * 0.02f + L.look_y;
         if (L.w_pill > 0.01f) {
             float rx = L.min_dim * 0.062f * L.eye_size;
             float ry_full = L.min_dim * (0.145f + 0.045f * pupil) * L.eye_size;
@@ -370,10 +470,8 @@ bool fb_painter_update(fb_painter_t *painter, uint16_t *pixels,
         if (L.w_arc > 0.01f) {
             float rx = L.min_dim * 0.095f * L.eye_size;
             float ry = L.min_dim * 0.078f * L.eye_size * (0.18f + 0.82f * L.open);
-            stroke_arc(b, ex, ey, rx, ry, 180.0f, 360.0f, L.thick, fg,
-                       0.18f * L.w_arc);
-            stroke_arc(b, ex, ey, rx, ry, 180.0f, 360.0f, L.thick, fg,
-                       L.w_arc);
+            glowing_arc(b, ex, ey, rx, ry, 180.0f, 360.0f, L.thick, fg,
+                        L.w_arc);
         }
         if (L.w_x > 0.01f) {
             float sx = L.min_dim * 0.080f * L.eye_size * (0.55f + 0.45f * L.open);
@@ -387,10 +485,8 @@ bool fb_painter_update(fb_painter_t *painter, uint16_t *pixels,
         float bend = L.min_dim * (0.018f + 0.045f *
                        (L.curve < 0 ? -L.curve : L.curve));
         if (L.curve >= 0) {
-            stroke_arc(b, L.mx, L.my - bend * 0.45f, L.mrx, bend,
-                       15.0f, 165.0f, L.thick, fg, 0.18f * L.w_smile);
-            stroke_arc(b, L.mx, L.my - bend * 0.45f, L.mrx, bend,
-                       15.0f, 165.0f, L.thick, fg, L.w_smile);
+            glowing_arc(b, L.mx, L.my - bend * 0.45f, L.mrx, bend,
+                        15.0f, 165.0f, L.thick, fg, L.w_smile);
         } else {
             stroke_arc(b, L.mx, L.my + bend * 0.45f, L.mrx, bend,
                        195.0f, 345.0f, L.thick, fg, L.w_smile);

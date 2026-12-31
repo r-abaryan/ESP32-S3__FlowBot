@@ -1,415 +1,198 @@
-/* Production HTTPS/WSS transport (ESP-IDF v5.3.2). DOCUMENTED-NOT-VERIFIED
- * on hardware; compiles in CI. TLS: certificate verification is ON
- * (esp_http_client crt_bundle + esp_websocket_client server cert).
- * Plain http:// is REJECTED here (P1-16) unless the build defines
- * FB_ALLOW_INSECURE_TRANSPORT (mock/dev only, never production).
- *
- * HTTP (P0-1): method is mapped to the esp_http_client_method enum and
- * the response is collected through the explicit
- * open/write/fetch_headers/read lifecycle — never perform()+read, which
- * can consume the body before it is read.
- *
- * WS receive (P0-6): fragments are reassembled by offset/fin into a
- * bounded buffer before parsing; oversized/interleaved messages are
- * dropped + counted. WS send (P1-10): mutex acquisition is checked,
- * partial sends are looped, lifecycle is serialised on the same mutex,
- * and automatic reconnect is disabled (the app controller owns
- * reconnect policy with device-seeded backoff). */
+/* HTTPS and the WebSocket - see transport.h. */
 #include "transport.h"
-#include <inttypes.h>
-#include <stddef.h>
+
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_crt_bundle.h"
-#include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_websocket_client.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 
-#include "flowbot/json_min.h"
-#include "nvs_flash.h"
+#include "flowbot/ws_reasm.h"
+#include "net.h"
 
-static const char *TAG = "fw-transport";
+/* From this version on, esp_websocket_client follows a redirect and sends the
+ * same headers there, so also the key. */
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 1)
+#error "The WebSocket would follow redirects with the FlowSynt key: refuse them here before this upgrade"
+#endif
 
-#define FW_HTTP_TIMEOUT_MS 15000
-#define FW_WS_SEND_TIMEOUT_MS 5000
+static const char *TAG = "transport";
+
+#define NETWORK_TIMEOUT_MS 10000
+/* FlowSynt answers a ping at once, also while the FlowBot sleeps. Three that
+ * stay without an answer mean that the connection is dead. */
+#define PING_SECONDS 10
+#define NO_PONG_SECONDS 30
+/* The TLS handshake runs on this stack. */
+#define WS_STACK_BYTES 8192
+#define OP_TEXT 0x1
+#define OP_CLOSE 0x8
 
 #ifndef FB_ALLOW_INSECURE_TRANSPORT
 #define FB_ALLOW_INSECURE_TRANSPORT 0
 #endif
 
-static bool fw_creds_store(void *ctx, const char *device_id,
-                           const char *access_token,
-                           const char *refresh_token, bool save);
-static bool fw_nvs_save(const char *device_id, const char *access_token,
-                        const char *refresh_token);
-static bool fw_nvs_load(char *device_id, size_t dcap, char *access_token,
-                        size_t acap, char *refresh_token, size_t rcap);
-static void fw_nvs_wipe(void);
-
-static bool fw_endpoint_is_secure(fb_fw_transport_t *t) {
-    if (!t || !t->base_url[0]) return false;
-    if (strncmp(t->base_url, "https://", 8) == 0) return true;
-#if FB_ALLOW_INSECURE_TRANSPORT
-    return strncmp(t->base_url, "http://", 7) == 0;
-#else
-    ESP_LOGE(TAG, "insecure endpoint rejected (production requires https://)");
-    return false;
-#endif
-}
-
-static bool fw_http_method(const char *method, esp_http_client_method_t *out) {
-    if (!method || !out) return false;
-    if (strcmp(method, "GET") == 0) { *out = HTTP_METHOD_GET; return true; }
-    if (strcmp(method, "POST") == 0) { *out = HTTP_METHOD_POST; return true; }
-    if (strcmp(method, "PUT") == 0) { *out = HTTP_METHOD_PUT; return true; }
-    if (strcmp(method, "DELETE") == 0) { *out = HTTP_METHOD_DELETE; return true; }
-    if (strcmp(method, "PATCH") == 0) { *out = HTTP_METHOD_PATCH; return true; }
-    if (strcmp(method, "HEAD") == 0) { *out = HTTP_METHOD_HEAD; return true; }
+static bool allowed(const char *url, const char *secure_scheme) {
+    if (FB_ALLOW_INSECURE_TRANSPORT ||
+        strncmp(url, secure_scheme, strlen(secure_scheme)) == 0)
+        return true;
+    ESP_LOGE(TAG, "refused: the address is not encrypted");
     return false;
 }
 
-static bool fw_http(void *ctx, const char *method, const char *url,
-                    const char *bearer, const char *body, int *status_out,
-                    char *resp, size_t resp_cap, size_t *resp_len) {
-    fb_fw_transport_t *t = (fb_fw_transport_t *)ctx;
-    if (!t || !fw_endpoint_is_secure(t)) return false;
-    esp_http_client_method_t m;
-    if (!fw_http_method(method, &m)) {
-        ESP_LOGE(TAG, "unsupported HTTP method: %s", method ? method : "(null)");
+/* -- HTTPS -- */
+
+static bool exchange(esp_http_client_handle_t http, const char *key,
+                     const char *body, int *status, char *answer, size_t cap) {
+    int length = (int)strlen(body);
+    char bearer[8 + FB_CLIENT_KEY_MAX];
+    snprintf(bearer, sizeof(bearer), "Bearer %s", key ? key : "");
+    if (key && esp_http_client_set_header(http, "Authorization", bearer) != ESP_OK)
         return false;
-    }
-    if (status_out) *status_out = 0;
-    if (resp_len) *resp_len = 0;
-    if (resp && resp_cap) resp[0] = '\0';
-    esp_http_client_config_t cfg = {
+    if (esp_http_client_set_header(http, "Content-Type", "application/json") != ESP_OK ||
+        esp_http_client_open(http, length) != ESP_OK ||
+        esp_http_client_write(http, body, length) != length ||
+        esp_http_client_fetch_headers(http) < 0)
+        return false;
+    int read = esp_http_client_read_response(http, answer, (int)cap - 1);
+    if (read < 0) return false;
+    answer[read] = '\0';
+    *status = esp_http_client_get_status_code(http);
+    return true;
+}
+
+bool fb_transport_post(void *ctx, const char *url, const char *key,
+                       const char *body, int *status, char *answer, size_t answer_cap) {
+    (void)ctx;
+    if (!allowed(url, "https://")) return false;
+    esp_http_client_config_t config = {
         .url = url,
-        .method = m,
-        .timeout_ms = FW_HTTP_TIMEOUT_MS,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = NETWORK_TIMEOUT_MS,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .skip_cert_common_name_check = false,
+        .disable_auto_redirect = true, /* the key is for this address only */
     };
-    esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    if (!c) return false;
-    bool ok = false;
-    do {
-        char auth[FB_CLIENT_TOKEN_MAX + 16];
-        if (bearer && bearer[0]) {
-            /* Never silently truncate credentials (P1-16). */
-            if (snprintf(auth, sizeof(auth), "Bearer %s", bearer) >=
-                (int)sizeof(auth)) {
-                ESP_LOGE(TAG, "authorization header too long; refusing");
-                break;
-            }
-            if (esp_http_client_set_header(c, "Authorization", auth) != ESP_OK)
-                break;
-        }
-        if (esp_http_client_set_header(c, "Content-Type",
-                                       "application/json") != ESP_OK)
-            break;
-        /* Explicit lifecycle: open -> write -> fetch_headers -> read.
-         * esp_http_client_perform() may consume the body internally;
-         * the open/read path guarantees bounded, complete collection. */
-        if (esp_http_client_open(c, body && body[0] ? (int)strlen(body) : 0) != ESP_OK)
-            break;
-        if (body && body[0]) {
-            int w = esp_http_client_write(c, body, (int)strlen(body));
-            if (w < 0 || (size_t)w != strlen(body)) break;
-        }
-        int64_t content_len = esp_http_client_fetch_headers(c);
-        int status = esp_http_client_get_status_code(c);
-        if (status_out) *status_out = status;
-        (void)content_len;
-        size_t total = 0;
-        bool truncated = false;
-        while (resp && total < resp_cap - 1) {
-            int n = esp_http_client_read(c, resp + total,
-                                         (int)(resp_cap - 1 - total));
-            if (n < 0) { total = resp_cap; break; }
-            if (n == 0) break;
-            total += (size_t)n;
-        }
-        if (total >= resp_cap) truncated = true; /* read error or overflow */
-        if (!truncated) {
-            /* Drain any remainder so a too-large body is detected. */
-            char scratch[256];
-            int n;
-            while ((n = esp_http_client_read(c, scratch, sizeof(scratch))) > 0)
-                truncated = true;
-            if (n < 0) truncated = true;
-        }
-        if (truncated) {
-            ESP_LOGE(TAG, "HTTP response exceeds client buffer; dropped");
-            break;
-        }
-        if (resp && resp_cap) resp[total] = '\0';
-        if (resp_len) *resp_len = total;
-        ok = true;
-    } while (0);
-    esp_http_client_close(c);
-    esp_http_client_cleanup(c);
-    return ok;
+    esp_http_client_handle_t http = esp_http_client_init(&config);
+    if (!http) return false;
+    bool answered = exchange(http, key, body, status, answer, answer_cap);
+    esp_http_client_cleanup(http);
+    return answered;
 }
 
-/* --- WebSocket reassembly (P0-6, shared fb_ws_reasm module) --- */
-static void fw_ws_complete(void *ctx, int opcode, const char *data, size_t len) {
-    fb_fw_transport_t *t = (fb_fw_transport_t *)ctx;
-    (void)len;
-    if (opcode == 0x1 && t && t->app && t->app->client) {
-        /* Strict parse + session validation happens in the client. */
-        (void)fb_client_handle_ws_message(t->app->client, data);
+/* -- The WebSocket. s_ws belongs to the network task. While a connection
+ * exists, the message and the close code belong to the WebSocket's own task,
+ * which the network task waits for before it touches them. Both tasks use
+ * the two atomic ones. -- */
+
+static esp_websocket_client_handle_t s_ws;
+static atomic_uint_least32_t s_connection;
+static fb_ws_reasm_t s_message;
+static char s_message_bytes[FB_WS_REASM_MAX];
+static int s_close_code;
+static atomic_bool s_lost_event;
+
+static bool post(fb_net_event_t *event) {
+    event->connection = s_connection;
+    if (fb_net_post(event)) return true;
+    ESP_LOGE(TAG, "event %d lost", event->kind);
+    s_lost_event = true;
+    return false;
+}
+
+static void whole_message(void *ctx, int opcode, const char *data, size_t length) {
+    (void)ctx;
+    if (opcode != OP_TEXT) return;
+    fb_net_event_t event = {.kind = FB_NET_WS_TEXT, .text = strndup(data, length)};
+    if (!event.text) {
+        s_lost_event = true;
+        return;
     }
+    if (!post(&event)) free(event.text);
 }
 
-void fb_fw_ws_feed_event(fb_fw_transport_t *t, int opcode,
-                         const uint8_t *data, size_t len,
-                         size_t payload_offset, size_t payload_len, int fin) {
-    if (!t) return;
-    fb_ws_reasm_feed(&t->rx, opcode, data, len, payload_offset, payload_len,
-                     fin, fw_ws_complete, t);
+static void received(const esp_websocket_event_data_t *data) {
+    const uint8_t *bytes = (const uint8_t *)data->data_ptr;
+    if (data->op_code == OP_CLOSE) {
+        /* Taken here: the event at the end says 1006 when FlowSynt hangs up
+         * before the closing handshake is over. */
+        if (data->data_len >= 2) s_close_code = bytes[0] << 8 | bytes[1];
+        return;
+    }
+    fb_ws_reasm_feed(&s_message, data->op_code, bytes, (size_t)data->data_len,
+                     (size_t)data->payload_offset, (size_t)data->payload_len,
+                     data->fin, whole_message, NULL);
 }
 
-void fb_fw_ws_feed_fragment(fb_fw_transport_t *t, int opcode,
-                            const uint8_t *data, size_t len, int fin) {
-    /* Host-test seam: transport offsets unknown -> sequential append
-     * within the same validated reassembly state machine. */
-    fb_fw_ws_feed_event(t, opcode, data, len, SIZE_MAX, SIZE_MAX, fin);
-}
-
-static void ws_event(void *handler_arg, esp_event_base_t base, int32_t id,
-                     void *data) {
+static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void)arg;
     (void)base;
-    fb_fw_transport_t *t = (fb_fw_transport_t *)handler_arg;
-    esp_websocket_event_data_t *d = (esp_websocket_event_data_t *)data;
+    const esp_websocket_event_data_t *event = data;
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
-        t->ws_connected = true;
-        if (t->app) fb_app_set_ws_connected_cmd(t->app, true);
-        ESP_LOGI(TAG, "WSS connected");
+        post(&(fb_net_event_t){.kind = FB_NET_WS_OPENED});
         break;
-    case WEBSOCKET_EVENT_DISCONNECTED:
-    case WEBSOCKET_EVENT_ERROR:
-        t->ws_connected = false;
-        fb_ws_reasm_reset(&t->rx);
-        if (t->app) fb_app_set_ws_connected_cmd(t->app, false);
-        ESP_LOGW(TAG, "WSS lost (id=%" PRId32 ")", id);
+    case WEBSOCKET_EVENT_DATA:
+        received(event);
         break;
-    case WEBSOCKET_EVENT_DATA: {
-        /* ESP-IDF delivers fragments via payload_offset/payload_len and
-         * the fin flag in recent versions; the event struct carries
-         * data_ptr/data_len for this fragment. Reassemble by offset. */
-        if (!d || d->data_len < 0) break;
-        /* esp_websocket_client 1.9 event: payload_offset/payload_len are
-         * the logical-message offset/total, fin is protocol FIN. All
-         * three participate in fb_ws_reasm validation — a fin-only
-         * append would accept gapped/corrupt messages. */
-        int fin = d->fin ? 1 : 0;
-        fb_fw_ws_feed_event(t, d->op_code, (const uint8_t *)d->data_ptr,
-                            (size_t)d->data_len,
-                            (size_t)d->payload_offset, (size_t)d->payload_len,
-                            fin);
-        if (t->rx.last_error[0])
-            ESP_LOGW(TAG, "WS reassembly rejected (%s)", t->rx.last_error);
+    case WEBSOCKET_EVENT_FINISH: /* always the last one, however it ended */
+        post(&(fb_net_event_t){
+            .kind = FB_NET_WS_CLOSED,
+            .http_status = event->error_handle.esp_ws_handshake_status_code,
+            .close_code = s_close_code,
+        });
         break;
-    }
     default:
         break;
     }
 }
 
-static bool fw_ws_send(void *ctx, const char *text) {
-    fb_fw_transport_t *t = (fb_fw_transport_t *)ctx;
-    if (!t || !t->ws || !t->ws_connected || !text) return false;
-    /* P1-10: check acquisition; never release an unheld mutex. */
-    if (!t->ws_lock ||
-        xSemaphoreTake((SemaphoreHandle_t)t->ws_lock,
-                       pdMS_TO_TICKS(2000)) != pdTRUE) {
-        ESP_LOGW(TAG, "WS send mutex unavailable");
-        return false;
-    }
-    esp_websocket_client_handle_t ws = (esp_websocket_client_handle_t)t->ws;
-    size_t len = strlen(text);
-    /* One send_text call must carry the WHOLE message. Re-calling
-     * send_text on a remainder would emit a SECOND WebSocket message
-     * (not a continuation frame), corrupting JSON framing. A short
-     * send is therefore a hard failure (counted), never a retry-loop
-     * that silently splits the message. */
-    int n = esp_websocket_client_send_text(ws, text, (int)len,
-                                           pdMS_TO_TICKS(FW_WS_SEND_TIMEOUT_MS));
-    bool ok = (n == (int)len);
-    if (!ok) t->tx_partial++;
-    xSemaphoreGive((SemaphoreHandle_t)t->ws_lock);
-    return ok;
+bool fb_transport_open(void *ctx, const char *url, const char *key) {
+    fb_transport_close(ctx);
+    if (!allowed(url, "wss://")) return false;
+    char headers[FB_CLIENT_KEY_MAX + 32];
+    snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\n", key);
+    esp_websocket_client_config_t config = {
+        .uri = url,
+        .headers = headers, /* copied */
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .network_timeout_ms = NETWORK_TIMEOUT_MS,
+        .ping_interval_sec = PING_SECONDS,
+        .pingpong_timeout_sec = NO_PONG_SECONDS,
+        .task_stack = WS_STACK_BYTES,
+        .disable_auto_reconnect = true, /* device_client.c decides when */
+    };
+    s_ws = esp_websocket_client_init(&config);
+    if (!s_ws) return false;
+    s_connection++;
+    s_close_code = 0;
+    s_lost_event = false;
+    fb_ws_reasm_init(&s_message, s_message_bytes, sizeof(s_message_bytes));
+    if (esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, ws_event, NULL) == ESP_OK &&
+        esp_websocket_client_start(s_ws) == ESP_OK)
+        return true;
+    fb_transport_close(ctx);
+    return false;
 }
 
-/* --- NVS credential store (P1-9) ---
- * Dedicated "fbcreds_cfg" NVS partition (partitions.csv carries the
- * "encrypted" flag). HONEST STATUS: CONFIG_NVS_ENCRYPTION requires
- * SECURE_FLASH_ENC_ENABLED || SOC_HMAC_SUPPORTED (IDF 5.3.2 Kconfig)
- * and is NOT enabled in sdkconfig.defaults, and no eFuse/HMAC keys are
- * provisioned in this build — so credentials are NOT production-
- * encrypted yet. Production eFuse key provisioning + flash encryption
- * is a separate hardware milestone (docs/HARDWARE-BRINGUP.md). Do not
- * claim production-grade encryption until verified on a provisioned
- * unit. Failure recovery: a failed/partial save returns false (no
- * silent fallback to plaintext elsewhere); load failure simply means
- * "not paired" and the user re-provisions. */
-static bool fw_nvs_save(const char *device_id, const char *access_token,
-                        const char *refresh_token);
-static bool fw_nvs_load(char *device_id, size_t dcap, char *access_token,
-                        size_t acap, char *refresh_token, size_t rcap);
-static void fw_nvs_wipe(void);
-
-/* NVS impl (see honesty note above the forward declarations). */
-static bool fw_nvs_save(const char *device_id, const char *access_token,
-                        const char *refresh_token) {
-    nvs_handle_t h;
-    if (nvs_open_from_partition("fbcreds_cfg", "fbcreds", NVS_READWRITE,
-                                &h) != ESP_OK)
-        return false;
-    bool ok = nvs_set_str(h, "device_id", device_id) == ESP_OK &&
-              nvs_set_str(h, "access_token", access_token) == ESP_OK &&
-              nvs_set_str(h, "refresh_token", refresh_token) == ESP_OK &&
-              nvs_commit(h) == ESP_OK;
-    nvs_close(h);
-    return ok;
-}
-static bool fw_nvs_load(char *device_id, size_t dcap, char *access_token,
-                        size_t acap, char *refresh_token, size_t rcap) {
-    nvs_handle_t h;
-    if (nvs_open_from_partition("fbcreds_cfg", "fbcreds", NVS_READONLY,
-                                &h) != ESP_OK)
-        return false;
-    size_t n = dcap, m = acap, k = rcap;
-    bool ok = nvs_get_str(h, "device_id", device_id, &n) == ESP_OK &&
-              nvs_get_str(h, "access_token", access_token, &m) == ESP_OK &&
-              nvs_get_str(h, "refresh_token", refresh_token, &k) == ESP_OK;
-    nvs_close(h);
-    return ok;
-}
-static void fw_nvs_wipe(void) {
-    nvs_handle_t h;
-    if (nvs_open_from_partition("fbcreds_cfg", "fbcreds", NVS_READWRITE,
-                                &h) != ESP_OK)
-        return;
-    esp_err_t e1 = nvs_erase_all(h);
-    esp_err_t e2 = (e1 == ESP_OK) ? nvs_commit(h) : e1;
-    nvs_close(h);
-    if (e1 != ESP_OK || e2 != ESP_OK)
-        ESP_LOGW(TAG, "credential wipe incomplete: erase=%s commit=%s",
-                 esp_err_to_name(e1), esp_err_to_name(e2));
-}
-static bool fw_creds_store(void *ctx, const char *device_id,
-                           const char *access_token,
-                           const char *refresh_token, bool save) {
+void fb_transport_close(void *ctx) {
     (void)ctx;
-    if (!save) { fw_nvs_wipe(); return true; }
-    /* Save-then-verify ALL THREE fields (P1-9). */
-    if (!fw_nvs_save(device_id, access_token, refresh_token)) return false;
-    char d[FB_CLIENT_ID_MAX], a[FB_CLIENT_TOKEN_MAX], r[FB_CLIENT_TOKEN_MAX];
-    return fw_nvs_load(d, sizeof(d), a, sizeof(a), r, sizeof(r)) &&
-           strcmp(d, device_id) == 0 && strcmp(a, access_token) == 0 &&
-           strcmp(r, refresh_token) == 0;
+    if (!s_ws) return;
+    esp_websocket_client_destroy(s_ws); /* waits for its task to end */
+    s_ws = NULL;
 }
 
-void fb_fw_transport_init(fb_fw_transport_t *t, const char *base_url,
-                          fb_app_t *app) {
-    memset(t, 0, sizeof(*t));
-    snprintf(t->base_url, sizeof(t->base_url), "%s", base_url ? base_url : "");
-    size_t n = strlen(t->base_url);
-    while (n && t->base_url[n - 1] == '/') t->base_url[--n] = '\0';
-    t->app = app;
-    t->rx_storage = (char *)heap_caps_malloc(FB_WS_REASM_MAX,
-                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!t->rx_storage)
-        t->rx_storage = (char *)malloc(FB_WS_REASM_MAX);
-    if (!fb_ws_reasm_init(&t->rx, t->rx_storage, FB_WS_REASM_MAX)) {
-        ESP_LOGE(TAG, "WS reassembly storage unavailable; inbound WS disabled");
-        fb_ws_reasm_init_null(&t->rx);
-    }
-    t->ws_lock = xSemaphoreCreateMutex();
+bool fb_transport_send(void *ctx, const char *text) {
+    (void)ctx;
+    int length = (int)strlen(text);
+    return s_ws && esp_websocket_client_send_text(
+        s_ws, text, length, pdMS_TO_TICKS(NETWORK_TIMEOUT_MS)) == length;
 }
 
-void fb_fw_transport_fill(fb_fw_transport_t *t, fb_client_transport_t *out) {
-    memset(out, 0, sizeof(*out));
-    out->http = fw_http;
-    out->ws_send = fw_ws_send;
-    out->creds_store = fw_creds_store;
-    out->ctx = t;
-}
+uint32_t fb_transport_connection(void) { return s_connection; }
 
-bool fb_fw_ws_start(fb_fw_transport_t *t, const char *access_token) {
-    if (!t || !access_token || !access_token[0]) return false;
-    if (!fw_endpoint_is_secure(t)) return false;
-    if (!t->ws_lock ||
-        xSemaphoreTake((SemaphoreHandle_t)t->ws_lock,
-                       pdMS_TO_TICKS(2000)) != pdTRUE)
-        return false;
-    bool started = false;
-    do {
-        if (t->ws) { started = t->ws_connected; break; }
-        char ws_url[256];
-        const char *base = t->base_url;
-        const char *scheme = strstr(base, "://");
-        const char *hostport = scheme ? scheme + 3 : base;
-        if (strncmp(base, "https://", 8) == 0)
-            snprintf(ws_url, sizeof(ws_url), "wss://%s/ws", hostport);
-        else if (strncmp(base, "http://", 7) == 0) {
-#if FB_ALLOW_INSECURE_TRANSPORT
-            snprintf(ws_url, sizeof(ws_url), "ws://%s/ws", hostport);
-#else
-            break;
-#endif
-        } else
-            break;
-        char auth[FB_CLIENT_TOKEN_MAX + 32];
-        if (snprintf(auth, sizeof(auth), "Authorization: Bearer %s",
-                     access_token) >= (int)sizeof(auth))
-            break; /* never truncate credentials */
-        esp_websocket_client_config_t cfg = {
-            .uri = ws_url,
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .skip_cert_common_name_check = false,
-            /* App controller owns reconnect (device-seeded backoff). */
-            .reconnect_timeout_ms = 0,
-            .disable_auto_reconnect = true,
-        };
-        t->ws = esp_websocket_client_init(&cfg);
-        if (!t->ws) break;
-        esp_websocket_client_handle_t ws = (esp_websocket_client_handle_t)t->ws;
-        esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, ws_event, t);
-        /* Bearer header at handshake (never ?token= in the URL).
-         * Component 1.9 API: esp_websocket_client_set_headers(handle,
-         * const char *headers) takes raw header lines. */
-        if (esp_websocket_client_set_headers(ws, auth) != ESP_OK)
-            break;
-        started = esp_websocket_client_start(ws) == ESP_OK;
-    } while (0);
-    xSemaphoreGive((SemaphoreHandle_t)t->ws_lock);
-    return started;
-}
-
-void fb_fw_ws_stop(fb_fw_transport_t *t) {
-    if (!t || !t->ws) return;
-    if (t->ws_lock &&
-        xSemaphoreTake((SemaphoreHandle_t)t->ws_lock,
-                       pdMS_TO_TICKS(2000)) != pdTRUE)
-        return;
-    esp_websocket_client_handle_t ws = (esp_websocket_client_handle_t)t->ws;
-    esp_websocket_client_stop(ws);
-    esp_websocket_client_destroy(ws);
-    t->ws = NULL;
-    t->ws_connected = false;
-    fb_ws_reasm_reset(&t->rx);
-    // (reassembly reset above)
-    if (t->ws_lock) xSemaphoreGive((SemaphoreHandle_t)t->ws_lock);
-}
-
-bool fb_fw_creds_load(char *device_id, size_t dcap, char *access, size_t acap,
-                      char *refresh, size_t rcap) {
-    return fw_nvs_load(device_id, dcap, access, acap, refresh, rcap);
-}
-void fb_fw_creds_wipe(void) { fw_nvs_wipe(); }
+bool fb_transport_lost(void) { return s_lost_event; }

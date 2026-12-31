@@ -1,6 +1,7 @@
 /* WS reassembly: transport chunking (payload_offset/payload_len) AND
  * protocol continuation frames (opcode 0x0 + fin) must both validate. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "flowbot/ws_reasm.h"
 static int fails, checks;
@@ -59,6 +60,22 @@ int main(void){
  fb_ws_reasm_reset(&r); got_calls=0;
  feed_str(&r,1,msg,0,5,1);
  CHECK(got_calls==0,"chunk beyond payload_len rejected");
+ /* 13. pieces whose sizes, places and kinds are made up. Each piece is a copy of
+  * its exact size, so the sanitizers see a read past its end. */
+ fb_ws_reasm_reset(&r); got_calls=0;
+ uint32_t seed=1; size_t longest=0;
+ for(int i=0;i<200000;i++){
+  static const size_t made_up[]={0,1,5,FB_WS_REASM_MAX-1,FB_WS_REASM_MAX,FB_WS_REASM_MAX+1,SIZE_MAX-1,SIZE_MAX};
+  uint32_t dice[4]; for(int d=0;d<4;d++){seed=seed*1664525u+1013904223u; dice[d]=seed>>8;}
+  size_t length=dice[0]%8==0?dice[0]%(2*FB_WS_REASM_MAX):dice[0]%16;
+  size_t offset=dice[1]%2?r.len:made_up[dice[1]/2%8], total=dice[2]%2?r.len+length:made_up[dice[2]/2%8];
+  uint8_t*piece=malloc(length+!length); memset(piece,'a',length);
+  int before=got_calls;
+  fb_ws_reasm_feed(&r,(int)(dice[3]%4),piece,length,offset,total,(int)(dice[3]/4%2),sink,NULL);
+  if(got_calls!=before&&strlen(got)>longest) longest=strlen(got);
+  free(piece);
+ }
+ CHECK(got_calls>0&&longest<=FB_WS_REASM_MAX,"made-up pieces never leave the buffer");
  printf("ws_reasm: %d checks, %d failures\n",checks,fails);
  return fails?1:0;
 }

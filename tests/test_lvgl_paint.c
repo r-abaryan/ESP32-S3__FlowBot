@@ -163,7 +163,46 @@ int main(void) {
         snprintf(msg, sizeof(msg), "state %s: all pixel changes inside dirty",
                  fb_state_name((fb_state_t)s));
         CHECK(outside == 0, msg);
+        /* Nothing of an earlier picture may stay behind: after many small
+         * repaints the picture equals one painted from scratch. */
+        for (int i = 0; i < 90; i++) {
+            fb_face_update(&face, 33, 0.2f);
+            fb_painter_update(&pt, g_px, &face.params, &face.config, &d2);
+        }
+        fb_painter_t fresh;
+        fb_painter_init(&fresh, PW, PH);
+        fb_painter_update(&fresh, full, &face.params, &face.config, &d);
+        snprintf(msg, sizeof(msg), "state %s: small repaints equal a full one",
+                 fb_state_name((fb_state_t)s));
+        CHECK(memcmp(full, g_px, (size_t)PW * PH * 2) == 0, msg);
         free(full);
+    }
+
+    /* Looking all the way to a side, both eyes are still on the screen: the
+     * pixels at its edges are those of the background alone. */
+    for (int turned = 0; turned < 2; turned++) {
+        int w = turned ? PH : PW, h = turned ? PW : PH;
+        uint16_t *look = (uint16_t *)malloc((size_t)PW * PH * 2);
+        CHECK(look != NULL, "look alloc");
+        if (!look) return 2;
+        for (int side = -1; side <= 1; side += 2) {
+            settle(&face, FB_STATE_IDLE);
+            face.params.gaze_x = (float)side;
+            fb_painter_t pt;
+            fb_painter_init(&pt, w, h);
+            fb_dirty_rect_t d;
+            fb_painter_update(&pt, look, &face.params, &face.config, &d);
+            int touched = 0;
+            for (int y = 1; y < h; y++) {
+                /* The background changes by one step at most between rows. */
+                int edge = side < 0 ? 0 : w - 1;
+                int a = (look[(size_t)y * w + edge] >> 5) & 63;
+                int b = (look[(size_t)(y - 1) * w + edge] >> 5) & 63;
+                if (a - b > 1 || b - a > 1) touched++;
+            }
+            CHECK(touched == 0, "the eyes stay on the screen");
+        }
+        free(look);
     }
 
     /* Portrait orientation also paints and stays in-bounds. */

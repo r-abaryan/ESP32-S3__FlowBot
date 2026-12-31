@@ -1,204 +1,249 @@
-/* App controller regression suite (GPT-sol PR#2 review):
- * - network stalls never block poll (worker-step discipline, P0-2)
- * - playback completion requires explicit EOS + drained pool (P0-4)
- * - delayed chunks / underrun / cancellation / interrupt (P0-4)
- * - failed upload never counted as uploaded (P0-5)
- * - origin-session capture/playback tags; stale rejected (P1-13)
- * - approval via worker stays idempotent (P0-5/P1 approvals)
- * - snapshot publishing (P0-3) */
-#include <stdio.h>
-#include <stdlib.h>
+/* What the screen shows, and what a touch means. */
 #include <string.h>
+
+#include "check.h"
 #include "flowbot/app.h"
-#include "flowbot/hal.h"
-static int checks=0,failures=0;
-#define CHECK(c,...) do{checks++;if(!(c)){failures++;printf("FAIL %s:%d ",__FILE__,__LINE__);printf(__VA_ARGS__);printf("\n");}}while(0)
-static int ws_frames=0; static char last_ws[16384];
-static bool ws_fail_next=false;
-static bool ws_send(void *ctx,const char *t){(void)ctx; if(ws_fail_next){ws_fail_next=false;return false;} ws_frames++;snprintf(last_ws,sizeof(last_ws),"%s",t);return true;}
-static int http_calls=0;
-static bool http_fail=false;
-static bool http_fn(void *ctx,const char *m,const char *u,const char *b,const char *body,int *st,char *resp,size_t cap,size_t *len){
- (void)ctx;(void)m;(void)b;(void)body;http_calls++; if(http_fail){*st=0;return false;}
- const char *r="{\"decision\":\"approve\"}";
- if(strstr(u,"/voice/sessions")) r="{\"session_id\":\"voc-app-1\"}";
- else if(strstr(u,"/pair")) r="{\"device_id\":\"dev-a\",\"access_token\":\"A\",\"refresh_token\":\"R\"}";
- size_t n=strlen(r); if(n>=cap)return false; memcpy(resp,r,n+1); *st=200; if(len)*len=n; return true;}
-static bool store_fn(void *ctx,const char *d,const char *a,const char *r,bool save){(void)ctx;(void)d;(void)a;(void)r;(void)save;return true;}
-static fb_hal_mock_state_t mock; static fb_hal_t hal;
 
-/* Drive the worker until the controller goes quiet (bounded). */
-static void pump(fb_app_t *app, uint64_t *now){
-    for(int i=0;i<200;i++){
-        bool ran = fb_app_net_worker_step(app);
-        fb_app_poll(app, *now += 16, 16);
-        if(!ran && !app->net_busy) break;
-    }
+static fb_app_t app;
+
+static void wifi(fb_wifi_state_t state) {
+    fb_app_event_t event = {.kind = FB_APP_EV_WIFI, .wifi = state,
+                            .setup_ssid = "FlowBot-1A2B", .setup_password = "ABCD2345EFGH"};
+    fb_app_handle(&app, &event);
 }
-static void feed_reply(fb_app_t *app, fb_client_t *c, int16_t *reply, size_t n,
-                       uint32_t seq, bool eos){
-    fb_client_event_t ev; memset(&ev,0,sizeof(ev));
-    snprintf(ev.session_id,sizeof(ev.session_id),"%s",c->backend_session);
-    ev.kind=FB_CLIENT_EV_VOICE_RESPONSE_AUDIO; ev.audio.pcm=reply; ev.audio.count=n;
-    ev.audio.sample_rate_hz=16000; ev.audio.channels=1; ev.audio.seq=seq;
-    fb_app_on_client_event(app,&ev);
-    if(eos){
-        fb_client_event_t e2; memset(&e2,0,sizeof(e2));
-        snprintf(e2.session_id,sizeof(e2.session_id),"%s",c->backend_session);
-        e2.kind=FB_CLIENT_EV_VOICE_RESPONSE_COMPLETE;
-        fb_app_on_client_event(app,&e2);
-    }
+static void link_is(fb_link_t link, fb_unpaired_t why) {
+    fb_app_event_t event = {.kind = FB_APP_EV_CLIENT,
+                            .client = {.kind = FB_CLIENT_EV_LINK, .link = link, .unpaired = why, .text = "Weather bot"}};
+    fb_app_handle(&app, &event);
 }
-int main(void){
-  fb_hal_mock_create(&hal,&mock,320,240);
-  fb_client_t c; fb_client_transport_t tr; memset(&tr,0,sizeof(tr));
-  tr.http=http_fn; tr.ws_send=ws_send; tr.creds_store=store_fn;
-  fb_client_init(&c,"http://127.0.0.1:9",&tr,NULL,NULL);
-  static fb_app_t app; fb_app_init(&app,&c,&hal,NULL); fb_app_bind_client(&app);
-  CHECK(fb_client_pair(&c,"123456","FB")==FB_CLIENT_OK,"pair");
-  CHECK(app.voice.state==FB_VOICE_IDLE,"idle at boot");
-  uint64_t now=1000;
-  /* --- P0-2: poll never blocks on transport: create-session is enqueued,
-   * not executed, by poll. Prove: after PTT+poll, no HTTP happened yet
-   * and the face still updates. --- */
-  fb_app_ptt_down(&app); fb_app_poll(&app,now+=16,16);
-  CHECK(app.voice.state==FB_VOICE_LISTENING&&app.voice.capturing,"ptt down -> listening+capturing");
-  CHECK(app.stats.net_enqueued>0,"create-session enqueued to worker (not inline)");
-  CHECK(app.create_pending,"create pending until worker runs");
-  pump(&app,&now);
-  CHECK(!app.create_pending && c.backend_session[0],"worker created backend session");
-  CHECK(strcmp(c.backend_session,"voc-app-1")==0,"backend session bound");
+static void state(fb_state_t face, const char *text) {
+    fb_app_event_t event = {.kind = FB_APP_EV_CLIENT, .client = {.kind = FB_CLIENT_EV_STATE, .state = face}};
+    snprintf(event.client.text, sizeof(event.client.text), "%s", text);
+    fb_app_handle(&app, &event);
+}
+static void notice(fb_notice_t kind, const char *text) {
+    fb_app_event_t event = {.kind = FB_APP_EV_CLIENT, .client = {.kind = FB_CLIENT_EV_NOTICE, .notice = kind}};
+    snprintf(event.client.text, sizeof(event.client.text), "%s", text);
+    fb_app_handle(&app, &event);
+}
+static void saving(fb_saving_t how) {
+    fb_app_event_t event = {.kind = FB_APP_EV_SAVING, .saving = how};
+    fb_app_handle(&app, &event);
+}
+static bool shows(fb_state_t face, const char *caption, const char *detail) {
+    bool same = fb_face_state(&app.face) == face && strcmp(fb_app_caption(&app), caption) == 0 &&
+                strcmp(fb_app_detail(&app), detail) == 0;
+    if (!same)
+        printf("  shows [%s] %s | %s\n", fb_state_name(fb_face_state(&app.face)),
+               fb_app_caption(&app), fb_app_detail(&app));
+    return same;
+}
+static void online(void) {
+    fb_app_init(&app, NULL);
+    wifi(FB_WIFI_CONNECTED);
+    link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
+}
 
-  int16_t chunk[320]; for(int i=0;i<320;i++)chunk[i]=(int16_t)(i*10);
-  for(int k=0;k<5;k++){ chunk[0]=(int16_t)(k+1); CHECK(fb_app_capture_feed(&app,chunk,320),"capture feed posts"); pump(&app,&now); }
-  CHECK(app.voice.samples_captured==1600,"1600 samples captured authoritatively");
-  fb_app_ptt_up(&app); pump(&app,&now);
-  CHECK(app.voice.state==FB_VOICE_THINKING,"release -> thinking");
-  const fb_app_stats_t *st=fb_app_stats(&app);
-  CHECK(st->uploaded_frames>0,"capture uploaded via worker (pooled frames)");
-  CHECK(st->upload_failed_frames==0,"no upload failures on happy path");
+static void test_setup(void) {
+    static const char how[] = "With a phone, join FlowBot-1A2B\nPassword ABCD2345EFGH\nThen open 192.168.4.1";
+    fb_app_init(&app, NULL);
+    CHECK(shows(FB_STATE_IDLE, "Connecting to Wi-Fi", "Hold the screen to change the Wi-Fi."), "at the start");
+    wifi(FB_WIFI_SETUP);
+    CHECK(shows(FB_STATE_IDLE, how, "Press Add device in FlowSynt to get a code."), "a new device");
+    link_is(FB_LINK_UNPAIRED, FB_UNPAIRED_CODE_REFUSED);
+    CHECK(shows(FB_STATE_ERROR, how, "That code did not work. Make a new one in FlowSynt."), "a refused code wears the error face");
+    link_is(FB_LINK_UNPAIRED, FB_UNPAIRED_TOO_MANY_CODES);
+    CHECK(shows(FB_STATE_ERROR, how, "Too many codes. Wait 15 minutes, then make a new one."), "too many codes wears the error face");
+    link_is(FB_LINK_UNPAIRED, FB_UNPAIRED_REMOVED);
+    CHECK(shows(FB_STATE_ERROR, how, "This device was removed. Add it again in FlowSynt."), "removed wears the error face");
+    fb_app_event_t refused = {.kind = FB_APP_EV_WIFI, .wifi = FB_WIFI_SETUP, .wifi_refused = true,
+                              .setup_ssid = "FlowBot-1A2B", .setup_password = "ABCD2345EFGH"};
+    fb_app_handle(&app, &refused);
+    CHECK(shows(FB_STATE_ERROR, how, "That Wi-Fi name or password did not work."), "a wrong password wears the error face");
+    link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
+    wifi(FB_WIFI_SETUP);
+    CHECK(shows(FB_STATE_IDLE, how, ""), "a paired device whose owner opened the page");
+}
 
-  /* --- P0-4: buffered != complete. Without EOS, drained pool must NOT
-   * complete the turn (starvation != end-of-stream). --- */
-  {
-    int16_t reply[6400]; for(int i=0;i<6400;i++)reply[i]=(int16_t)(8000*((i%4)-2));
-    app.external_playback=true;
-    feed_reply(&app,&c,reply,6400,1,false); /* no EOS */
-    fb_app_poll(&app,now+=16,16);
-    CHECK(app.voice.state==FB_VOICE_SPEAKING&&!app.voice.playing,"audio buffered: speaking state, NOT playing");
-    CHECK(fb_app_face_state(&app)==FB_STATE_THINKING,"buffered audio face is THINKING (not fake speaking)");
-    app.external_playback=false;
-    for(int i=0;i<40;i++) fb_app_poll(&app,now+=16,16);
-    CHECK(app.voice.state==FB_VOICE_SPEAKING,"starved pool without EOS does NOT complete turn");
-    CHECK(st->played_turns==0,"played_turns still 0 without EOS");
-    CHECK(st->playback_underruns>0,"underrun counted");
-    /* now explicit EOS: drained already -> completes on next chunk path.
-     * Feed a second sequenced chunk + EOS, drain it. */
-    feed_reply(&app,&c,reply,3200,2,true);
-    for(int i=0;i<40&&app.voice.state==FB_VOICE_SPEAKING;i++) fb_app_poll(&app,now+=16,16);
-    CHECK(app.voice.state==FB_VOICE_IDLE,"EOS+drain completes turn");
-    CHECK(st->played_turns==1,"played_turns==1 after EOS");
-    CHECK(st->eos_received>=1,"EOS counted");
-  }
-  /* --- Delayed chunks with EOS first, then chunk: completion needs both --- */
-  {
-    fb_app_ptt_down(&app); pump(&app,&now);
-    fb_app_capture_feed(&app,chunk,320); pump(&app,&now);
-    fb_app_ptt_up(&app); pump(&app,&now);
-    fb_client_event_t e2; memset(&e2,0,sizeof(e2));
-    snprintf(e2.session_id,sizeof(e2.session_id),"%s",c.backend_session);
-    e2.kind=FB_CLIENT_EV_VOICE_RESPONSE_COMPLETE;
-    fb_app_on_client_event(&app,&e2); fb_app_poll(&app,now+=16,16);
-    CHECK(app.pb_eos_received,"EOS latched before audio");
-    int16_t reply[3200]; for(int i=0;i<3200;i++)reply[i]=4000;
-    feed_reply(&app,&c,reply,3200,1,false);
-    for(int i=0;i<40&&app.voice.state!=FB_VOICE_IDLE;i++) fb_app_poll(&app,now+=16,16);
-    CHECK(app.voice.state==FB_VOICE_IDLE,"delayed chunk after EOS still completes");
-    CHECK(st->played_turns==2,"played_turns==2");
-  }
-  /* --- P0-5: failed audio transmission never counted as uploaded --- */
-  {
-    fb_app_ptt_down(&app); pump(&app,&now);
-    uint32_t up_before=st->uploaded_frames, fail_before=st->upload_failed_frames;
-    fb_app_capture_feed(&app,chunk,320);
-    fb_app_poll(&app,now+=16,16);
-    ws_fail_next=true; /* next WS send (voice.audio upload) fails */
-    pump(&app,&now);
-    CHECK(st->upload_failed_frames>fail_before,"failed upload counted as failed");
-    CHECK(st->uploaded_frames==up_before,"failed upload NOT counted as uploaded");
-    CHECK(app.voice.state==FB_VOICE_ERROR,"turn fails visibly on upload failure");
-    fb_voice_reset(&app.voice);
-  }
-  /* --- P1-13: stale origin-session capture rejected --- */
-  {
-    fb_app_ptt_down(&app); pump(&app,&now);
-    uint32_t live=fb_voice_session_id(&app.voice);
-    uint64_t cap_before=app.voice.samples_captured;
-    uint32_t stale_before=st->stale_events_dropped;
-    CHECK(fb_app_capture_feed_tagged(&app,chunk,320,live+999),"tagged feed posts (stale origin)");
-    fb_app_poll(&app,now+=16,16);
-    CHECK(app.voice.samples_captured==cap_before,"stale-origin chunk not fed to voice");
-    CHECK(st->stale_events_dropped>stale_before,"stale capture counted");
-    /* correct origin accepted */
-    CHECK(fb_app_capture_feed_tagged(&app,chunk,320,live),"tagged feed posts (live origin)");
-    fb_app_poll(&app,now+=16,16);
-    CHECK(app.voice.samples_captured==cap_before+320,"live-origin chunk fed");
-    fb_app_ptt_up(&app); pump(&app,&now);
-    fb_voice_cancel(&app.voice); fb_voice_reset(&app.voice);
-  }
-  /* --- Stale response audio (old session) dropped --- */
-  {
-    fb_client_event_t ev; memset(&ev,0,sizeof(ev));
-    snprintf(ev.session_id,sizeof(ev.session_id),"voc-OLD");
-    ev.kind=FB_CLIENT_EV_VOICE_RESPONSE_AUDIO;
-    int16_t one[4]={1,2,3,4}; ev.audio.pcm=one; ev.audio.count=4;
-    uint32_t before=app.stats.stale_events_dropped;
-    fb_app_on_client_event(&app,&ev); fb_app_poll(&app,now+=16,16);
-    CHECK(app.pb_count==0,"stale audio not buffered");
-    CHECK(app.stats.stale_events_dropped>before,"stale counted");
-  }
-  /* --- Snapshot publishing (P0-3): face + approval visible via snap --- */
-  {
-    fb_client_event_t ev; memset(&ev,0,sizeof(ev)); ev.kind=FB_CLIENT_EV_APPROVAL_REQUEST;
-    snprintf(ev.id,sizeof(ev.id),"apr-app-1"); snprintf(ev.summary,sizeof(ev.summary),"Run?");
-    fb_app_on_client_event(&app,&ev); fb_app_poll(&app,now+=16,16);
-    CHECK(app.snap_is_approval && strcmp(app.snap_approval_id,"apr-app-1")==0,"snapshot publishes approval");
-    CHECK(fb_app_face_state(&app)==FB_STATE_APPROVAL,"approval face");
-    int hc_before=http_calls;
-    fb_app_approve(&app); pump(&app,&now);
-    CHECK(http_calls==hc_before+1&&app.pending_approval[0]=='\0',"approve sent once via worker, pending cleared");
-    fb_app_on_client_event(&app,&ev); fb_app_poll(&app,now+=16,16);
-    fb_app_approve(&app); pump(&app,&now);
-    CHECK(http_calls==hc_before+1,"duplicate approve never re-sent");
-  }
-  /* --- Interrupted playback: barge-in, queued completion is stale --- */
-  {
-    fb_app_ptt_down(&app); pump(&app,&now);
-    fb_app_capture_feed(&app,chunk,320); pump(&app,&now);
-    fb_app_ptt_up(&app); pump(&app,&now);
-    int16_t reply[6400]; for(int i=0;i<6400;i++)reply[i]=5000;
-    app.external_playback=true;
-    feed_reply(&app,&c,reply,6400,1,true);
-    fb_app_poll(&app,now+=16,16);
-    CHECK(app.pb_count>0&&app.voice.state==FB_VOICE_SPEAKING,"buffered for interrupt test");
-    int16_t buf[3200]; const int16_t *cp=NULL; size_t cn=0; uint32_t ps=0;
-    CHECK(fb_app_playback_claim(&app,&cp,&cn,&ps)&&cn>0&&ps!=0,"audio layer claims chunk + origin session");
-    memcpy(buf,cp,cn*sizeof(int16_t)); (void)hal.audio.write_pcm(hal.audio.ctx,buf,cn);
-    const int16_t *cp2=NULL; size_t cn2=0;
-    CHECK(!fb_app_playback_claim(&app,&cp2,&cn2,&ps),"double claim refused while in-flight");
-    /* completion via QUEUE (controller applies) — not direct mutation */
-    fb_app_playback_done_via_queue(&app,true);
-    fb_app_poll(&app,now+=16,16);
-    CHECK(app.voice.playing,"playing after controller-applied first write");
-    fb_app_ptt_down(&app); pump(&app,&now);
-    CHECK(app.voice.state==FB_VOICE_LISTENING&&app.pb_count==0,"barge-in drains playback, listens");
-    CHECK(mock.audio_interruptions>=1,"HAL interrupt invoked");
-    app.external_playback=false;
-    fb_voice_cancel(&app.voice); fb_voice_reset(&app.voice);
-  }
-  /* Factory reset wipes creds */
-  fb_app_factory_reset(&app);
-  CHECK(!c.paired&&app.voice.state==FB_VOICE_IDLE,"factory reset: unpaired + idle");
-  printf("app: %d checks, %d failures\n",checks,failures);
-  return failures?1:0;
+static bool setup_says(const char *expected) {
+    char text[96];
+    fb_app_setup_text(&app, text, sizeof(text));
+    if (strcmp(text, expected) != 0) printf("  setup says: %s\n", text);
+    return fb_app_setup_shown(&app) && strcmp(text, expected) == 0;
+}
+static void on_screen(bool refused, const char *has, const char *page_password) {
+    fb_app_event_t event = {.kind = FB_APP_EV_WIFI, .wifi = FB_WIFI_SETUP, .wifi_refused = refused};
+    snprintf(event.wifi_name, sizeof(event.wifi_name), "%s", has);
+    snprintf(event.setup_password, sizeof(event.setup_password), "%s", page_password);
+    fb_app_handle(&app, &event);
+}
+static void found(int count) {
+    fb_app_event_t event = {.kind = FB_APP_EV_NETWORKS, .networks = {{.ssid = "Home"}}, .network_count = count};
+    fb_app_handle(&app, &event);
+}
+
+static void test_setup_on_screen(void) {
+    fb_app_init(&app, NULL);
+    wifi(FB_WIFI_SETUP);
+    CHECK(!fb_app_setup_shown(&app), "a small board only has the page");
+
+    fb_app_init(&app, NULL);
+    fb_app_use_screen_setup(&app);
+    CHECK(!fb_app_setup_shown(&app), "nothing to set up yet");
+    on_screen(false, "", "");
+    CHECK(setup_says("Looking for Wi-Fi..."), "a new device looks for Wi-Fi");
+    found(0);
+    CHECK(setup_says("No Wi-Fi found"), "none");
+    CHECK(fb_app_search(&app) == FB_SETUP_SEARCH && setup_says("Looking for Wi-Fi..."), "again");
+    found(1);
+    CHECK(setup_says("Choose your Wi-Fi"), "one");
+    fb_setup_choose(&app.setup, &app.networks[0]);
+    CHECK(setup_says("Password of Home"), "its password");
+    on_screen(false, "", "");
+    found(1);
+    CHECK(setup_says("Password of Home"), "news does not interrupt the typing");
+    fb_setup_typed(&app.setup, "short");
+    CHECK(setup_says("It has at least 8 characters."), "too short");
+    fb_setup_typed(&app.setup, "longenough");
+    CHECK(setup_says("Press Add device in FlowSynt to get a code."), "then the code");
+
+    fb_app_touch(&app, true, 1000);
+    CHECK(fb_app_touch(&app, true, 60000) == FB_GESTURE_NONE, "holding a key erases nothing");
+    wifi(FB_WIFI_CONNECTING);
+    CHECK(!fb_app_setup_shown(&app) && app.setup.password[0] == '\0', "sent: it closes and forgets the password");
+    CHECK(fb_app_touch(&app, true, 90000) == FB_GESTURE_NONE, "the same finger still asks for nothing");
+    fb_app_touch(&app, false, 90001);
+
+    on_screen(true, "", "");
+    found(1);
+    CHECK(setup_says("That Wi-Fi name or password did not work."), "a refusal says why");
+    fb_setup_phone(&app.setup);
+    on_screen(false, "", "ABCD");
+    CHECK(!fb_app_setup_shown(&app) && strstr(fb_app_caption(&app), "ABCD"), "a phone instead");
+    fb_app_touch(&app, true, 100000);
+    CHECK(fb_app_touch(&app, true, 105000) == FB_GESTURE_OPEN_SETUP, "holding asks for the screen again");
+    on_screen(false, "Home", "");
+    CHECK(setup_says("Looking for Wi-Fi...") && strcmp(app.wifi_name, "Home") == 0, "and it is back");
+    CHECK(fb_app_touch(&app, true, 109999) == FB_GESTURE_NONE, "the same hold");
+    CHECK(fb_app_touch(&app, true, 110000) == FB_GESTURE_FACTORY_RESET, "kept going, still erases");
+    fb_app_touch(&app, false, 110001);
+    fb_app_touch(&app, true, 120000);
+    CHECK(fb_app_touch(&app, true, 140000) == FB_GESTURE_NONE, "a new one on the setup does not");
+    fb_app_touch(&app, false, 140001);
+    saving(FB_SAVING_UNSAFE);
+    CHECK(!fb_app_setup_shown(&app), "not on a board that cannot save");
+}
+
+static void test_face(void) {
+    online();
+    CHECK(shows(FB_STATE_IDLE, "Connected", "Weather bot"), "before the first state");
+    state(FB_STATE_THINKING, "Working");
+    CHECK(shows(FB_STATE_THINKING, "Working", "Weather bot"), "working");
+    state(FB_STATE_APPROVAL, "Waiting for you");
+    CHECK(shows(FB_STATE_APPROVAL, "Waiting for you", "Weather bot"), "waiting");
+    link_is(FB_LINK_CONNECTING, FB_UNPAIRED_NEW);
+    CHECK(shows(FB_STATE_IDLE, "Connecting to FlowSynt", "Hold the screen to change the Wi-Fi."),
+          "offline it shows nothing old");
+    link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
+    CHECK(shows(FB_STATE_IDLE, "Connected", "Weather bot"), "nor right after");
+    state(FB_STATE_THINKING, "Working");
+    wifi(FB_WIFI_CONNECTING);
+    CHECK(shows(FB_STATE_IDLE, "Connecting to Wi-Fi", "Hold the screen to change the Wi-Fi."), "nor without Wi-Fi");
+}
+
+static void test_notices(void) {
+    online();
+    state(FB_STATE_IDLE, "Ready");
+    notice(FB_NOTICE_FINISHED, "Finished");
+    CHECK(shows(FB_STATE_SUCCESS, "Finished", "Weather bot"), "finished");
+    fb_app_touch(&app, true, 0);
+    CHECK(shows(FB_STATE_IDLE, "Ready", "Weather bot"), "a touch ends it");
+    fb_app_touch(&app, false, 10);
+    notice(FB_NOTICE_FAILED, "Failed");
+    CHECK(shows(FB_STATE_ERROR, "Failed", "Weather bot"), "failed");
+    state(FB_STATE_THINKING, "Working");
+    CHECK(shows(FB_STATE_THINKING, "Working", "Weather bot"), "so does what comes next");
+    notice(FB_NOTICE_PARTIAL, "Partly finished");
+    CHECK(shows(FB_STATE_IDLE, "Partly finished", "Weather bot"), "partly finished is neither");
+    link_is(FB_LINK_CONNECTING, FB_UNPAIRED_NEW);
+    link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
+    CHECK(shows(FB_STATE_IDLE, "Connected", "Weather bot"), "an old notice does not come back");
+}
+
+static void wait_ms(uint32_t ms) {
+    for (uint32_t i = 0; i < ms; i += 50) fb_app_animate(&app, 50);
+}
+
+static void test_finished_leaves(void) {
+    online();
+    state(FB_STATE_IDLE, "Ready");
+    notice(FB_NOTICE_FINISHED, "Finished");
+    wait_ms(FB_APP_FINISHED_MS - 50);
+    CHECK(shows(FB_STATE_SUCCESS, "Finished", "Weather bot"), "long enough to be seen");
+    notice(FB_NOTICE_FINISHED, "Finished again");
+    wait_ms(FB_APP_FINISHED_MS - 50);
+    CHECK(shows(FB_STATE_SUCCESS, "Finished again", "Weather bot"), "a second one has its own time");
+    wait_ms(50);
+    CHECK(shows(FB_STATE_IDLE, "Ready", "Weather bot"), "then the face rests again");
+    notice(FB_NOTICE_FAILED, "Failed");
+    wait_ms(10 * FB_APP_FINISHED_MS);
+    CHECK(shows(FB_STATE_ERROR, "Failed", "Weather bot"), "a failure waits to be seen");
+    notice(FB_NOTICE_PARTIAL, "Partly finished");
+    wait_ms(10 * FB_APP_FINISHED_MS);
+    CHECK(shows(FB_STATE_IDLE, "Partly finished", "Weather bot"), "so does half a success");
+}
+
+static void test_touch(void) {
+    online();
+    state(FB_STATE_IDLE, "Ready");
+    CHECK(fb_app_touch(&app, true, 100) == FB_GESTURE_NONE, "nothing while the finger is down");
+    CHECK(fb_app_touch(&app, false, 200) == FB_GESTURE_NONE, "and nothing when it lifts: there is no button");
+    CHECK(fb_app_touch(&app, false, 210) == FB_GESTURE_NONE, "once");
+
+    fb_app_touch(&app, true, 1000);
+    CHECK(fb_app_touch(&app, true, 5999) == FB_GESTURE_NONE, "not yet held long enough");
+    CHECK(fb_app_touch(&app, true, 6000) == FB_GESTURE_OPEN_SETUP, "holding opens the page");
+    /* The same hold, kept going: first asking again is not repeated, then
+     * forgetting everything the board saved is asked for, just once. */
+    CHECK(fb_app_touch(&app, true, 10999) == FB_GESTURE_NONE, "still holding asks for nothing more");
+    CHECK(fb_app_touch(&app, true, 11000) == FB_GESTURE_FACTORY_RESET, "holding on forgets what was saved");
+    CHECK(fb_app_touch(&app, true, 60000) == FB_GESTURE_NONE, "once");
+    CHECK(fb_app_touch(&app, false, 60001) == FB_GESTURE_NONE, "and is no press");
+}
+
+static void test_saving(void) {
+    static const char stopped[] = "This board cannot save safely";
+    static const char guide[] = "It has stopped. The guide says what to do.";
+    online();
+    state(FB_STATE_IDLE, "Ready");
+    saving(FB_SAVING_FAILED);
+    CHECK(shows(FB_STATE_IDLE, "Ready", "Not saved. Set it up again after a restart."), "not saved");
+    link_is(FB_LINK_CONNECTING, FB_UNPAIRED_NEW);
+    link_is(FB_LINK_ONLINE, FB_UNPAIRED_NEW);
+    state(FB_STATE_THINKING, "Working");
+    CHECK(shows(FB_STATE_THINKING, "Working", "Not saved. Set it up again after a restart."), "it keeps saying so");
+    saving(FB_SAVING_WORKS);
+    CHECK(shows(FB_STATE_THINKING, "Working", "Weather bot"), "until it is saved");
+
+    saving(FB_SAVING_UNSAFE);
+    CHECK(shows(FB_STATE_ERROR, stopped, guide), "it cannot save safely");
+    wifi(FB_WIFI_SETUP);
+    CHECK(shows(FB_STATE_ERROR, stopped, guide), "that hides the setup page's password");
+    state(FB_STATE_IDLE, "Ready");
+    CHECK(shows(FB_STATE_ERROR, stopped, guide), "and whatever else happens");
+    wifi(FB_WIFI_CONNECTED);
+    fb_app_touch(&app, true, 0);
+    CHECK(fb_app_touch(&app, true, 6000) == FB_GESTURE_NONE, "holding opens no page");
+    CHECK(fb_app_touch(&app, false, 6001) == FB_GESTURE_NONE, "and there is no press");
+}
+
+int main(void) {
+    test_setup();
+    test_setup_on_screen();
+    test_face();
+    test_notices();
+    test_finished_leaves();
+    test_touch();
+    test_saving();
+    return finish("app");
 }

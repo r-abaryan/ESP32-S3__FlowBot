@@ -14,13 +14,19 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libsdl2-dev python3
+          sudo apt-get install -y cmake libsdl2-dev libssl-dev python3
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic"
       - name: Build
         run: cmake --build build -j
-      - name: Test (face/paint/voice/hal/protocol/edge/lvgl-view cores + mock backend + contract + fault injection)
-        run: ctest --test-dir build --output-on-failure
+      - name: Test
+        run: |
+          set -o pipefail
+          # What failed goes on the run's page, next to the job.
+          ctest --test-dir build --output-on-failure | tee tests.log || {
+            grep -E 'FAIL|\*\*\*|runtime error|ERROR: ' tests.log | head -8 | sed 's/^ */::error::/'
+            exit 1
+          }
       - name: Render headless stills (default 320x240 landscape + portrait option)
         run: |
           ./build/flowbot_sim --headless --out build/shots
@@ -36,39 +42,26 @@ jobs:
             build/shots-square-png
 
   sanitizers:
-    # Host ASan/UBSan pass over the shared C core + tests (no SDL needed).
+    # The same build and tests with ASan and UBSan.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build and run tests under ASan/UBSan
+      - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y gcc
-          sudo apt-get update && sudo apt-get install -y gcc curl libsdl2-dev
-          mkdir -p build-san
-          sh third_party/fetch_lvgl.sh third_party/lvgl-src
-          LVGL_INC="-Ithird_party/lvgl-src -Ithird_party/lv_conf_host"
-          LVGL_SRC="$(find third_party/lvgl-src/src -name '*.c')"
-          # LVGL-free core suites (the shared core never requires LVGL).
-          CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude"
-          gcc $CFLAGS tests/test_face.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_face -lm
-          gcc $CFLAGS tests/test_voice.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_voice -lm
-          gcc $CFLAGS tests/test_hal.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_hal -lm
-          gcc $CFLAGS tests/test_protocol.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_proto -lm
-          gcc $CFLAGS tests/test_edge.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_edge -lm
-          gcc $CFLAGS tests/test_provisioning.c src/provisioning.c -o build-san/t_prov -lm
-          gcc $CFLAGS tests/test_lvgl_paint.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_paint -lm
-          # The REAL LVGL-gated view compiled with FB_HAVE_LVGL against the
-          # pinned sources (descriptor lifetime, dirty invalidation).
-          gcc $CFLAGS -DFB_HAVE_LVGL -DLV_CONF_INCLUDE_SIMPLE $LVGL_INC tests/test_lvgl_view.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c $LVGL_SRC -o build-san/t_view -lm
-          # SDL adapter under sanitizers too (dummy video driver; strict
-          # presentation path: update/copy failures would fail here).
-          gcc $CFLAGS -Isimulator -DFB_SIM_HAVE_SDL $(pkg-config --cflags sdl2) tests/test_sdl_adapter.c simulator/sdl_adapter.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_sdl -lm $(pkg-config --libs sdl2)
-          gcc $CFLAGS tests/test_json_client.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_jc -lm
-          gcc $CFLAGS tests/test_app.c src/face.c src/render.c src/protocol.c src/voice.c src/hal_mock.c src/lvgl_view.c src/lvgl_paint.c src/device_client.c src/json_min.c src/provisioning.c src/app.c -o build-san/t_app -lm
-          ./build-san/t_face && ./build-san/t_voice && ./build-san/t_hal && ./build-san/t_proto && ./build-san/t_edge && ./build-san/t_paint && ./build-san/t_view && SDL_VIDEODRIVER=dummy ./build-san/t_sdl && ./build-san/t_prov && ./build-san/t_jc && ./build-san/t_app
-          python3 tests/test_mock_backend.py
-          python3 tests/test_protocol_contract.py
-          python3 tests/test_fault_injection.py
+          sudo apt-get update
+          sudo apt-get install -y cmake curl libsdl2-dev libssl-dev python3
+      - name: Build
+        run: |
+          cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          cmake --build build-san -j
+      - name: Test
+        run: |
+          set -o pipefail
+          # What failed goes on the run's page, next to the job.
+          SDL_VIDEODRIVER=dummy ctest --test-dir build-san --output-on-failure | tee tests.log || {
+            grep -E 'FAIL|\*\*\*|runtime error|ERROR: ' tests.log | head -8 | sed 's/^ */::error::/'
+            exit 1
+          }
 
   firmware:
     # Real ESP32-S3 compilation (pinned ESP-IDF). Compiling != running on
@@ -81,40 +74,97 @@ jobs:
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
+          # The errors go on the run's page, next to the job.
+          trap 'sleep 1; grep -E "error:|undefined reference|FAILED|Error" "$LOG" | head -8 | sed "s/^/::error::/"' ERR
+          LOG=$(mktemp)
+          exec > >(tee "$LOG") 2>&1
+          # A release says its own number to FlowSynt.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export FB_FIRMWARE_VERSION="${GITHUB_REF_NAME#v}"; fi
           cd firmware
           idf.py set-target esp32s3
           idf.py build
+          # The firmware must not be able to change the chip for good: none of
+          # ESP-IDF's functions that program an eFuse may be in the app. The
+          # chip's own ROM has two, at fixed addresses ("A"), in every app's
+          # list. That list has to be there: a tool that fails must not look
+          # like a clean app.
+          SYMBOLS=$(mktemp)
+          xtensa-esp32s3-elf-nm build/flowbot_firmware.elf > "$SYMBOLS"
+          grep -q " T app_main$" "$SYMBOLS"
+          if grep -E " [TtWw] esp_efuse_(write_|batch_write_|utility_burn_)" "$SYMBOLS" | sed "s/^/::error::can program an eFuse: /" | grep .; then
+            exit 1
+          fi
           # Pinned-component lockfile: commit it so every build resolves
           # identical LVGL/WebSocket versions (see idf_component.yml).
           cp dependencies.lock ../dependencies.lock || true
-          # Flash bundle: app + bootloader + partition table + args.
-          mkdir -p ../flash-bundle
-          cp build/*.bin build/flash_args ../flash-bundle/
-          cp build/bootloader/*.bin ../flash-bundle/bootloader.bin 2>/dev/null || true
-          mkdir -p ../flash-bundle/partition_table ../flash-bundle/bootloader
-          cp build/bootloader/bootloader.bin ../flash-bundle/partition_table/../bootloader/bootloader.bin 2>/dev/null || true
-          cp build/partition_table/partition-table.bin ../flash-bundle/partition_table/partition-table.bin
-          cp build/bootloader/bootloader.bin ../flash-bundle/bootloader/bootloader.bin
-          cat > ../flash-bundle/FLASHING.md <<'EOF2'
-          # FlowBot firmware flash bundle (ESP32-S3, 16 MB)
-          Requires esptool: `pip install esptool`
-          1. Bundle contains: flowbot_firmware.bin (app), bootloader/bootloader.bin, partition_table/partition-table.bin, ota_data_initial.bin, flash_args
-          2. Erase (optional, first flash): `esptool.py --chip esp32s3 erase_flash`
-          3. Flash using flash_args in this bundle, e.g.:
-             `esptool.py --chip esp32s3 write_flash @flash_args`
-             (addresses: bootloader 0x0, partitions 0x8000, app 0x20000)
-          4. Open serial monitor at 115200 baud; first boot with no Wi-Fi
-             credentials opens the FlowBot-XXXX setup AP (password shown
-             on the device display, 5-minute window).
-          WARNING: not yet verified on physical hardware.
-          EOF2
+          # What people install (docs/INSTALL.md): everything in one file for
+          # the first time, and the app alone, which keeps what is saved.
+          mkdir -p ../flash-bundle/licenses
+          (cd build && python -m esptool --chip esp32s3 merge_bin -o ../../flash-bundle/flowbot-install.bin @flash_args)
+          cp build/flowbot_firmware.bin ../flash-bundle/flowbot-update.bin
+          (cd ../flash-bundle && sha256sum *.bin > SHA256SUMS.txt)
+          # Their licences ask that the texts go wherever the binary goes.
+          cp ../LICENSE ../THIRD_PARTY_NOTICES.md ../flash-bundle/licenses/
+          cp "$IDF_PATH/LICENSE" ../flash-bundle/licenses/ESP-IDF.txt
+          cp "$IDF_PATH/docs/en/COPYRIGHT.rst" ../flash-bundle/licenses/ESP-IDF-COPYRIGHT.rst
+          cp managed_components/espressif__esp_websocket_client/LICENSE ../flash-bundle/licenses/esp_websocket_client.txt
+          cp managed_components/lvgl__lvgl/LICENCE.txt ../flash-bundle/licenses/LVGL.txt
+          cp ../docs/INSTALL.md ../flash-bundle/
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-esp32s3
           path: |
-            firmware/build/*.bin
-            firmware/build/*.elf
-            firmware/build/flash_args
+            firmware/build/flowbot_firmware.elf
             flash-bundle
             dependencies.lock
           if-no-files-found: error
+
+  storage-qemu:
+    # What the board saves (firmware/main/storage.c), on an emulated chip.
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.3.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        shell: bash
+        run: |
+          # Why it failed goes on the run's page, next to the job.
+          trap 'sleep 1; grep -E "error:|FAIL|Error" "$LOG" | tail -8 | sed "s/^/::error::/"' ERR
+          LOG=$(mktemp)
+          exec > >(tee "$LOG") 2>&1
+          . "$IDF_PATH/export.sh"
+          python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+          . "$IDF_PATH/export.sh"
+          (cd tests/storage_on_chip && idf.py set-target esp32s3 && idf.py build)
+          QEMU=$(command -v qemu-system-xtensa || find "${IDF_TOOLS_PATH:-$HOME/.espressif}" -name qemu-system-xtensa -type f | head -1)
+          "$QEMU" --version
+          python3 tests/test_storage_on_chip.py tests/storage_on_chip/build "$QEMU"
+
+  release:
+    # A pushed tag such as v0.2.0-beta.1 becomes a release, once all the jobs
+    # above have passed. A "-" in it marks a version that is not final.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-test, sanitizers, firmware, storage-qemu]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name firmware-esp32s3
+          cd flash-bundle
+          zip -qr licenses.zip licenses
+          PAGE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG"
+          printf '%s\n' \
+            "For the LCDWIKI ES3C28P board. [How to install it]($PAGE/docs/INSTALL.md)" "" \
+            "- **flowbot-install.bin**: the first time, at address \`0x0\`" \
+            "- **flowbot-update.bin**: later, at address \`0x20000\`. Your Wi-Fi and pairing stay" "" \
+            "What was tested and what was not: [STATUS.md]($PAGE/STATUS.md)" > ../notes.md
+          case "$TAG" in *-*) FINAL=--prerelease ;; *) FINAL= ;; esac
+          gh release create "$TAG" --verify-tag $FINAL --title "FlowBot ${TAG#v}" --notes-file ../notes.md \
+            flowbot-install.bin flowbot-update.bin SHA256SUMS.txt licenses.zip
