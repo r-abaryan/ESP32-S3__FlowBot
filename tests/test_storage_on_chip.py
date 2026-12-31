@@ -114,8 +114,17 @@ class Board:
         except queue.Empty:
             raise AssertionError(f"no answer; the chip's last words: {log[-8:]}") from None
         finally:
-            chip.kill()
-            chip.wait()
+            # The emulator answers the chip before a write is in its file. A
+            # chip's flash is written by then, so without a cut it may finish.
+            if cut_after is None:
+                chip.terminate()
+            else:
+                chip.kill()
+            try:
+                chip.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                chip.kill()
+                raise
 
 
 def save(name, values):
@@ -130,11 +139,13 @@ def test_saving(board, installed):
     check(board.run("open", "load wifi", save("wifi", WIFI), save("flowsynt", KEY)) == ["yes", "nothing", "yes", "yes"],
           "a new board saves")
     both = [" ".join(WIFI), " ".join(KEY)]
-    check(board.run("open", "load wifi", "load flowsynt") == ["yes", *both], "it is all there after a restart")
+    found = board.run("open", "load wifi", "load flowsynt")
+    check(found == ["yes", *both], f"it is all there after a restart: {found}")
     saved = board.storage
     board.write(board.flash_file, installed)
     board.put(saved)
-    check(board.run("open", "load wifi", "load flowsynt") == ["yes", *both], "and after installing the program again")
+    found = board.run("open", "load wifi", "load flowsynt")
+    check(found == ["yes", *both], f"and after installing the program again: {found}")
 
 
 def test_forgetting(board, _installed):
@@ -193,7 +204,7 @@ def on_new_board(test, fresh):
 if __name__ == "__main__":
     build, QEMU = sys.argv[1:]
     fresh = program(build)
-    tests = [test_saving, test_forgetting, test_factory_reset, test_unreadable] + 4 * [test_power_cuts]
+    tests = 4 * [test_saving] + [test_forgetting, test_factory_reset, test_unreadable] + 4 * [test_power_cuts]
     with ThreadPoolExecutor(4) as pool:
         for running in [pool.submit(on_new_board, test, fresh) for test in tests]:
             running.result()
