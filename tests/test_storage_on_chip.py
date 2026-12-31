@@ -162,7 +162,8 @@ def test_power_cuts(board, _installed):
     found, busy = [], True
     for _ in range(10):
         before = board.storage
-        board.run("open", f"churn wifi {' '.join(WIFI)} {' '.join(EARLIER)}", cut_after=random.uniform(0.02, 0.5))
+        said = board.run("open", f"churn wifi {' '.join(WIFI)} {' '.join(EARLIER)}", cut_after=random.uniform(0, 0.5))
+        busy = busy and said == ["yes", "saving"]
         busy = busy and board.storage != before
         found += board.run("open", "load wifi")[1:]
     check(all(pair in pairs for pair in found), f"each of 10 cuts leaves one whole pair: {found}")

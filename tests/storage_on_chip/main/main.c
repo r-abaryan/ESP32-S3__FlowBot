@@ -13,11 +13,15 @@ static void answer(const char *text) {
 }
 static void answer_if(bool done) { answer(done ? "yes" : "no"); }
 
-/* Saves the two pairs in turn until the power is cut. */
+/* Saves the two pairs in turn until the power is cut. It says so after the
+ * first of each, so that no cut can come before the saving. */
 static void save_for_ever(char *words[]) {
-    answer("saving");
-    for (int turn = 0;; turn ^= 1)
-        fb_storage_save(words[1], words[2 + 2 * turn], words[3 + 2 * turn]);
+    for (unsigned turn = 0;; turn++) {
+        const char *const *pair = (const char *const *)&words[2 + 2 * (turn % 2)];
+        bool saved = fb_storage_save(words[1], pair[0], pair[1]);
+        if (!saved) answer("not saved");
+        if (turn == 1) answer("saving");
+    }
 }
 
 static void obey(char *line) {
