@@ -2,7 +2,6 @@
 #include "flowbot/device_client.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "flowbot/json_min.h"
@@ -286,14 +285,10 @@ static void received_notice(fb_client_t *client, const char *message) {
 }
 
 static void received_voice(fb_client_t *client, const char *message) {
-    char seconds[8];
-    if (client->link != FB_LINK_ONLINE ||
-        !fb_json_get(message, "max_seconds", seconds, sizeof(seconds)) ||
-        !seconds[0] || strspn(seconds, "0123456789") != strlen(seconds))
-        return;
     fb_client_event_t event = {.kind = FB_CLIENT_EV_VOICE};
-    event.max_seconds = (uint32_t)strtoul(seconds, NULL, 10);
-    tell(client, &event);
+    if (client->link == FB_LINK_ONLINE &&
+        fb_json_get_count(message, "max_seconds", &event.max_seconds))
+        tell(client, &event);
 }
 
 void fb_client_received(fb_client_t *client, const char *message,

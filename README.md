@@ -12,8 +12,9 @@ A small touchscreen companion for your desk. It pairs with one of your FlowBots 
 - **Connects by itself.** You pair it once with a short code. After a restart or a lost connection it comes back alone.
 - **Tells you when a task ends.** "Finished" shows for a few seconds. "Partly finished" and "Failed" stay until you touch the screen or the FlowBot goes on.
 - **Never decides for you.** When the FlowBot needs an approval, the device only says so. You approve in FlowSynt.
+- **Listens when you ask it to.** Hold the microphone button, speak, and let go. Slide up to lock it, or left to cancel. The button only shows when "Voice requests" is on for the device in FlowSynt.
 
-Voice comes later, once FlowSynt offers it.
+Answers read aloud come later.
 
 ## Where it stands
 

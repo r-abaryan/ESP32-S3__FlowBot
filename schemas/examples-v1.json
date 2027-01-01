@@ -131,6 +131,21 @@
         "v": 1,
         "type": "error",
         "code": "bad_message"
+      },
+      {
+        "v": 1,
+        "type": "voice",
+        "max_seconds": 60
+      },
+      {
+        "v": 1,
+        "type": "voice",
+        "max_seconds": 30
+      },
+      {
+        "v": 1,
+        "type": "voice",
+        "max_seconds": 0
       }
     ],
     "invalid": [
@@ -162,6 +177,20 @@
         "v": 1,
         "type": "approval.request",
         "id": "card-1"
+      },
+      {
+        "v": 1,
+        "type": "voice"
+      },
+      {
+        "v": 1,
+        "type": "voice",
+        "max_seconds": "60"
+      },
+      {
+        "v": 1,
+        "type": "voice",
+        "max_seconds": -1
       }
     ]
   },
@@ -259,6 +288,76 @@
       {
         "send": [],
         "code": "bad_message"
+      }
+    ]
+  },
+  "voiceResponse": {
+    "valid": [
+      {
+        "status": 200,
+        "body": {
+          "result": "sent"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "result": "not_started"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "result": "nothing_heard"
+        }
+      },
+      {
+        "status": 400,
+        "body": {
+          "result": "bad_recording"
+        }
+      },
+      {
+        "status": 401,
+        "body": {
+          "error": "This device is not paired."
+        }
+      },
+      {
+        "status": 403,
+        "body": {
+          "result": "off"
+        }
+      },
+      {
+        "status": 409,
+        "body": {
+          "result": "busy"
+        }
+      },
+      {
+        "status": 409,
+        "body": {
+          "result": "stopped"
+        }
+      },
+      {
+        "status": 429,
+        "body": {
+          "result": "limit"
+        }
+      },
+      {
+        "status": 502,
+        "body": {
+          "result": "failed"
+        }
+      },
+      {
+        "status": 503,
+        "body": {
+          "result": "failed"
+        }
       }
     ]
   }

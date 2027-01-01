@@ -34,7 +34,7 @@
 | Everything above, with memory-error checks | ASan/UBSan in the `sanitizers` CI job |
 | What the board saves (`firmware/main/storage.c`) | On an emulated ESP32-S3 in CI: survives a restart and new firmware, a forgotten key does not come back, forty random power cuts during saving each leave one whole pair, and a factory reset leaves nothing in a copy of the flash |
 
-### On the board — ES3C28P, 31 December 2026
+### On the board — ES3C28P, 31 December 2026 and 1 January 2027
 
 From its log:
 
@@ -42,17 +42,27 @@ From its log:
 - The face shows and moves smoothly, at about 19 pictures a second.
 - It finds the Wi-Fi networks in reach.
 - The microphone records at the right speed and pitch, for up to 60 s, and is
-  off otherwise. Checked with a test tone, not yet by listening to a person.
+  off otherwise. Checked with a test tone. It was too quiet for a voice 30 cm
+  away and is four times as loud now, without distortion there. Not yet tried
+  with a voice right beside it.
 - The microphone button, pressed by a test program: a tap, letting go, sliding
   left to cancel, sliding up to lock it, and then sending and cancelling.
-  Holding it, or the screen while it is locked, opens no setup. It stays hidden for now:
-  FlowSynt does not yet say that speaking is on.
-- Sending a recording, only to a test server on a computer in the same Wi-Fi,
+  Holding it, or the screen while it is locked, opens no setup.
+- Sending a recording to a test server on a computer in the same Wi-Fi,
   with a made-up key: complete, with its age, and the right words for each
   answer tried, for a broken connection, for no connection, and for no answer
   within 125 s. An early answer stops the sending. The face keeps moving
   meanwhile. When the server answers early and closes at once, that answer
   can be lost; the screen then says to look in FlowSynt.
+- Speaking with the real FlowSynt: the button appears without a restart when
+  the owner switches it on. Short recordings start the FlowBot, and silence gets
+  "I heard nothing". 60 s went through on weak Wi-Fi (-80 dBm) in 34 s, without
+  a restart, with at least 70 KB free inside the chip. With the Wi-Fi cut in the
+  middle of sending, the device came back by itself and the next recording was taken.
+  A message typed in FlowSynt during a recording of 22 s kept that recording from
+  starting. Switched off and on again in FlowSynt, the device hears it without a restart.
+- Sending is faster now: 9 s of sound took 33 s on a slow laptop hotspot, and then
+  5 to 11 s. On such a network it can still stall.
 
 Seen by the owner, with the real FlowSynt:
 
@@ -71,7 +81,6 @@ Seen by the owner, with the real FlowSynt:
 
 A short list — see `docs/FIRST-BOOT-HARDWARE-VALIDATION.md`:
 
-- ⬜ Speaking with the real FlowSynt, once it is released there.
 - ⬜ Restart the device and confirm it rejoins Wi-Fi and FlowSynt by itself.
 - ⬜ A wrong Wi-Fi password and a wrong pairing code, then recovery.
 - ⬜ Factory reset, and confirming nothing is left behind.

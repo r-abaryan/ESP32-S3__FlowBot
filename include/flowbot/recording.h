@@ -1,6 +1,6 @@
 /*
  * What someone says, as a WAV file in memory: mono, 16,000 samples a second,
- * 16 bit. It never gets longer than was allowed at the start.
+ * 16 bit. It never gets longer than is allowed.
  */
 #ifndef FLOWBOT_RECORDING_H
 #define FLOWBOT_RECORDING_H
@@ -28,6 +28,8 @@ void fb_recording_begin(fb_recording_t *recording, void *memory, uint32_t second
 /* Where the next samples go, and how many there is room for: 0 once full. */
 int16_t *fb_recording_room(fb_recording_t *recording, size_t *samples);
 void fb_recording_add(fb_recording_t *recording, size_t samples);
+/* Less is allowed now: what is too long already is cut off. */
+void fb_recording_shorten(fb_recording_t *recording, uint32_t seconds);
 /* Writes the header. Returns the length of the whole file. */
 size_t fb_recording_finish(fb_recording_t *recording);
 /* Overwrites the sound, and lets go of the memory without freeing it. */

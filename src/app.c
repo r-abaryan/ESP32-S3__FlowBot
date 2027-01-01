@@ -179,8 +179,7 @@ static void handle_client(fb_app_t *app, const fb_client_event_t *event) {
         notice(app, notice_face(event->notice), event->text);
         return;
     case FB_CLIENT_EV_VOICE:
-        app->talk.max_seconds = event->max_seconds < FB_TALK_MAX_SECONDS
-                                    ? event->max_seconds : FB_TALK_MAX_SECONDS;
+        fb_talk_limit(&app->talk, event->max_seconds);
         return;
     }
 }

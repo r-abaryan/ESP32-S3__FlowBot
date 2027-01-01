@@ -56,6 +56,8 @@ def examples():
         for value in EXAMPLES[name]["invalid"]:
             value = value["send"] if name == "fromDevice" else value
             check(not fits(value, named(name)), f"{name} refuses {json.dumps(value)}")
+    for value in EXAMPLES["voiceResponse"]["valid"]:
+        check(fits(value, named("voiceResponse")), f"voiceResponse takes {json.dumps(value)}")
     for name in ("fromFlowSynt", "fromDevice"):
         shown = {value["type"] for value in EXAMPLES[name]["valid"]}
         check(shown == types_of(name), f"every message of {name} has an example")
@@ -118,8 +120,9 @@ def speaking(server, device, connection):
     check(say(**{"X-Recording-Age-Ms": None}) == bad and say(**{"X-Recording-Age-Ms": "-1"}) == bad, "not without its age")
     check(say(recording(3200)[:-2]) == bad and say(b"RIFF") == bad, "nor with a header that is not true")
     check(say(key="wrong")[0] == 401, "nor from a device that is not paired")
-    server.request("POST", "/mock/answer", {"status": 409, "body": {"result": "busy"}})
-    check(say() == (409, {"result": "busy"}), "the stand-in gives any answer")
+    for value in EXAMPLES["voiceResponse"]["valid"]:
+        server.request("POST", "/mock/answer", value)
+        check(say() == (value["status"], value["body"]), f"the stand-in can answer {json.dumps(value)}")
 
 
 def lifetime(server, device, connection):

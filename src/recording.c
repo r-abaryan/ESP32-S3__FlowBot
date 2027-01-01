@@ -26,6 +26,16 @@ void fb_recording_add(fb_recording_t *recording, size_t samples) {
     recording->samples += samples < room ? samples : room;
 }
 
+void fb_recording_shorten(fb_recording_t *recording, uint32_t seconds) {
+    size_t limit = (size_t)seconds * FB_RECORDING_RATE;
+    if (limit >= recording->limit) return;
+    recording->limit = limit;
+    if (recording->samples <= limit) return;
+    memset(recording->wav + FB_RECORDING_HEADER + limit * SAMPLE_BYTES, 0,
+           (recording->samples - limit) * SAMPLE_BYTES);
+    recording->samples = limit;
+}
+
 static void put(uint8_t *to, uint32_t value, int bytes) {
     for (int i = 0; i < bytes; i++) to[i] = (uint8_t)(value >> (8 * i));
 }

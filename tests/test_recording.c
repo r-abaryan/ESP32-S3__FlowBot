@@ -61,6 +61,28 @@ static void test_limit(void) {
     free(memory);
 }
 
+static void test_shorten(void) {
+    size_t bytes = fb_recording_bytes(3);
+    uint8_t *memory = malloc(bytes);
+    fb_recording_t recording;
+    fb_recording_begin(&recording, memory, 3);
+    size_t room;
+    memset(fb_recording_room(&recording, &room), 1, 40000 * 2);
+    fb_recording_add(&recording, 40000);
+    fb_recording_shorten(&recording, 5);
+    fb_recording_room(&recording, &room);
+    CHECK(room == 8000, "it never gets longer");
+    fb_recording_shorten(&recording, 2);
+    fb_recording_room(&recording, &room);
+    CHECK(room == 0 && recording.samples == 32000, "what is too long is cut off");
+    CHECK(memory[44 + 63999] == 1 && memory[44 + 64000] == 0 && memory[44 + 79999] == 0, "and erased");
+    CHECK(fb_recording_finish(&recording) == fb_recording_bytes(2) && number(memory + 40, 4) == 64000, "the header says so");
+    fb_recording_erase(&recording);
+    fb_recording_shorten(&recording, 1);
+    CHECK(!recording.wav, "without a recording nothing happens");
+    free(memory);
+}
+
 static void test_level(void) {
     static int16_t samples[256];
     CHECK(fb_recording_level(samples, 256) == 0.0f, "silence");
@@ -75,6 +97,7 @@ static void test_level(void) {
 int main(void) {
     test_file();
     test_limit();
+    test_shorten();
     test_level();
     return finish("recording");
 }

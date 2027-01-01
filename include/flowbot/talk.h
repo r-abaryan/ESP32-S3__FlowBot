@@ -45,6 +45,7 @@ typedef enum {
 typedef enum {
     FB_TALK_NOTHING = 0,
     FB_TALK_START, /* record, for at most fb_talk_t.limit_seconds */
+    FB_TALK_SHORTEN, /* limit_seconds got less */
     FB_TALK_SEND,
     FB_TALK_CANCEL, /* stop and erase */
 } fb_talk_command_t;
@@ -59,7 +60,7 @@ typedef struct {
     bool leaving, locked, asking;
     bool sending;
     fb_talk_command_t pressed; /* what lifting the finger here does, once locked */
-    uint32_t limit_seconds; /* what was allowed when the recording began */
+    uint32_t limit_seconds; /* of this recording: never raised, but it can get less */
     uint32_t recorded_ms, asked_ms;
     uint32_t hint_ms; /* how much longer it says "Hold to speak" */
     float level;
@@ -67,6 +68,8 @@ typedef struct {
 } fb_talk_t;
 
 void fb_talk_place(fb_talk_t *talk, int screen_w, int screen_h);
+/* What FlowSynt allows from now on, also for a recording that goes on. */
+void fb_talk_limit(fb_talk_t *talk, uint32_t max_seconds);
 /* Without permission, a recording that goes on is cancelled. */
 void fb_talk_allow(fb_talk_t *talk, bool allowed);
 /* True: the touch is the buttons', and nobody else's. While it is locked, all are. */

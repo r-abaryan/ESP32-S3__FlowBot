@@ -277,7 +277,7 @@ static void test_ends_without_the_finger(void) {
     (void)fb_talk_next(&app.talk);
     voice(5);
     hold(ON, 1000);
-    CHECK(looks(FB_TALK_LISTENING) && says("Listening   0:58"), "a new limit is for the next recording");
+    CHECK(looks(FB_TALK_LISTENING) && says("Listening   0:03"), "a shorter limit counts at once");
     voice(0);
     CHECK(next_is(FB_TALK_CANCEL) && looks(FB_TALK_HIDDEN), "speaking switched off: it is dropped");
     voice(60);
@@ -326,6 +326,27 @@ static void test_holding(void) {
     CHECK(asked == 1, "and still opens the setup");
 }
 
+static void test_shortened(void) {
+    online(60);
+    frame(true, ON);
+    next_is(FB_TALK_START);
+    hold(ON, 3000);
+    voice(60);
+    CHECK(next_is(FB_TALK_NOTHING), "the same again changes nothing");
+    voice(30);
+    CHECK(next_is(FB_TALK_SHORTEN) && app.talk.limit_seconds == 30, "less time counts at once");
+    CHECK(says("Listening   0:27"), "and shows");
+    voice(60);
+    CHECK(next_is(FB_TALK_NOTHING) && app.talk.limit_seconds == 30, "more does not, for this one");
+    voice(0);
+    CHECK(next_is(FB_TALK_CANCEL) && looks(FB_TALK_HIDDEN), "off cancels it");
+
+    online(60);
+    frame(true, ON);
+    voice(30);
+    CHECK(next_is(FB_TALK_START) && app.talk.limit_seconds == 30, "a start not yet carried out is not lost");
+}
+
 static void test_limits(void) {
     online(3600);
     CHECK(app.talk.max_seconds == FB_TALK_MAX_SECONDS, "never more than a minute");
@@ -344,6 +365,7 @@ int main(void) {
     test_answers();
     test_ends_without_the_finger();
     test_holding();
+    test_shortened();
     test_limits();
     return finish("talk");
 }

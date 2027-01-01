@@ -27,9 +27,9 @@
 - [x] Voice core: buffering, playback and interruption, tested on a computer. The firmware does not use it yet
 - [x] Microphone and its button on the board: hold to speak, let go to send, slide left to cancel, slide up to go on without the finger. Hidden until FlowSynt says that speaking is on
 - [x] Sending the recording, and what the screen says about each answer (`docs/API.md`)
-- [ ] Voice with the real FlowSynt, once it is released there
+- [x] Voice with the real FlowSynt (`STATUS.md`)
 - [x] Voice in the protocol: the audio format and how a turn starts
-- [ ] The voice messages in `schemas/`, from FlowSynt's own file
+- [x] The voice messages in `schemas/`
 
 ## 5. Security & reliability
 - [x] One key per device, sent only over TLS, forgotten when the owner removes the device

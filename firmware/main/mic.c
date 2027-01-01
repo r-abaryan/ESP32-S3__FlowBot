@@ -7,6 +7,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/task.h"
 
 #include "flowbot/app.h"
@@ -54,10 +55,12 @@ static void stop(void) {
     s_level = 0.0f;
 }
 
+/* Ends the recording, however it went. */
 static void erase(void) {
     void *memory = s_recording.wav;
     fb_recording_erase(&s_recording);
     free(memory);
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
 }
 
 static void fail(void) {
@@ -69,6 +72,8 @@ static void fail(void) {
 static void begin(uint32_t seconds, int64_t at_us) {
     stop();
     erase();
+    /* Saving power, the Wi-Fi answers late: sending took three times as long. */
+    esp_wifi_set_ps(WIFI_PS_NONE);
     void *memory = heap_caps_malloc(fb_recording_bytes(seconds), MALLOC_CAP_SPIRAM);
     if (memory) fb_recording_begin(&s_recording, memory, seconds);
     s_started_us = at_us;
@@ -104,7 +109,11 @@ static void carry_out(const command_t *command) {
     case FB_TALK_START:
         begin(command->seconds, command->at_us);
         break;
+    case FB_TALK_SHORTEN:
+        fb_recording_shorten(&s_recording, command->seconds);
+        break;
     case FB_TALK_SEND:
+        fb_recording_shorten(&s_recording, command->seconds);
         send();
         break;
     case FB_TALK_CANCEL:
@@ -120,8 +129,9 @@ static void record(void) {
     size_t room, got = 0;
     int16_t *to = fb_recording_room(&s_recording, &room);
     fb_audio_t *audio = &s_board->hal.audio;
-    fb_hal_result_t result =
-        audio->read_pcm(audio->ctx, to, room < PIECE_SAMPLES ? room : PIECE_SAMPLES, &got);
+    fb_hal_result_t result = FB_HAL_OK;
+    if (room) /* none when the time was shortened to less than there is already */
+        result = audio->read_pcm(audio->ctx, to, room < PIECE_SAMPLES ? room : PIECE_SAMPLES, &got);
     s_failed_reads = result == FB_HAL_OK ? 0 : s_failed_reads + 1;
     if (s_failed_reads >= FAILED_READS_MAX) {
         ESP_LOGW(TAG, "no sound arrives");

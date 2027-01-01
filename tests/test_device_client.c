@@ -471,7 +471,7 @@ static void test_voice(void) {
     fb_client_received(&client, "{\"v\":1,\"type\":\"voice\",\"max_seconds\":0}", 0);
     CHECK(last.max_seconds == 0, "and off");
     static const char *const none[] = {"", ",\"max_seconds\":-1", ",\"max_seconds\":1.5", ",\"max_seconds\":null",
-                                       ",\"max_seconds\":true", ",\"max_seconds\":\"\"", ",\"max_seconds\":99999999999"};
+                                       ",\"max_seconds\":true", ",\"max_seconds\":\"\"", ",\"max_seconds\":\"60\"", ",\"max_seconds\":99999999999"};
     events = 0;
     for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
         char message[96];

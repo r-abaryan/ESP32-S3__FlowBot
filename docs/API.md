@@ -98,8 +98,9 @@ printable ASCII, also when pairing.
 
 ## Speak: `POST /api/devices/voice`
 
-**Not released in FlowSynt yet.** The device shows its microphone button only after a
-`voice` message with `max_seconds` above 0. It sends each recording once:
+The device shows its microphone button only after a `voice` message with `max_seconds`
+above 0. When that gets less during a recording, the recording gets no longer than that.
+Each recording is sent once, one at a time. FlowSynt takes at most 10 a minute.
 
 | Header | |
 |---|---|

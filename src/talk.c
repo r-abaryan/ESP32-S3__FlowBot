@@ -19,6 +19,14 @@ void fb_talk_place(fb_talk_t *talk, int screen_w, int screen_h) {
     talk->y = screen_h - FB_TALK_MARGIN - FB_TALK_SIZE / 2;
 }
 
+void fb_talk_limit(fb_talk_t *talk, uint32_t max_seconds) {
+    talk->max_seconds = max_seconds < FB_TALK_MAX_SECONDS ? max_seconds : FB_TALK_MAX_SECONDS;
+    /* At 0 it is cancelled: fb_talk_allow. */
+    if (!talk->recording || !max_seconds || max_seconds >= talk->limit_seconds) return;
+    talk->limit_seconds = max_seconds;
+    if (talk->command == FB_TALK_NOTHING) talk->command = FB_TALK_SHORTEN;
+}
+
 void fb_talk_allow(fb_talk_t *talk, bool allowed) {
     talk->allowed = allowed;
     if (allowed) return;

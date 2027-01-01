@@ -56,7 +56,7 @@
 #define FB_PIN_AUDIO_AMP_ENABLE 1 /* IO1: low level enable (vendor) */
 /* ES8311 gains: analog 0-10 in steps of 3 dB, digital 0-7 in steps of 6 dB. */
 #define FB_BOARD_MIC_GAIN_ANALOG 10
-#define FB_BOARD_MIC_GAIN_DIGITAL 5
+#define FB_BOARD_MIC_GAIN_DIGITAL 7
 #define FB_PIN_I2S_MCLK   4
 #define FB_PIN_I2S_BCLK   5
 #define FB_PIN_I2S_DOUT   8
