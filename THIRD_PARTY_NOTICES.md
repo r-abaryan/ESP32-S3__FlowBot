@@ -12,6 +12,7 @@ licence. The bundle that CI builds carries their licence texts in `licenses/`.
 | [esp_websocket_client](https://components.espressif.com/components/espressif/esp_websocket_client) 1.9.0 | Espressif Systems | Apache 2.0 |
 | [LVGL](https://github.com/lvgl/lvgl) 8.3.11, which draws on the screen | LVGL Kft | MIT |
 | The screen's two gamma tables in `firmware/main/board_drivers.c`, from [Adafruit_ILI9341](https://github.com/adafruit/Adafruit_ILI9341) | Limor "ladyada" Fried for Adafruit Industries | BSD, see below |
+| The settings that start the microphone's chip in `firmware/main/board_drivers.c`, changed from [es8311](https://github.com/espressif/esp-bsp/tree/master/components/es8311) 1.0.0 | Espressif Systems | Apache 2.0 |
 
 ## Only for building and testing on a computer
 

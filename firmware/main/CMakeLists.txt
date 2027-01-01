@@ -4,6 +4,7 @@ idf_component_register(
     SRCS
         "main.c"
         "board_drivers.c"
+        "mic.c"
         "net.c"
         "portal.c"
         "storage.c"
@@ -13,7 +14,12 @@ idf_component_register(
         "../../src/lvgl_paint.c"
         "../../src/lvgl_view.c"
         "../../src/lvgl_setup.c"
+        "../../src/lvgl_talk.c"
         "../../src/setup.c"
+        "../../src/sent.c"
+        "../../src/talk.c"
+        "../../src/icons.c"
+        "../../src/recording.c"
         "../../src/provisioning.c"
         "../../src/device_client.c"
         "../../src/json_min.c"
@@ -36,6 +42,7 @@ idf_component_register(
         esp_adc
         esp_http_client
         esp_websocket_client
+        tcp_transport
         esp_http_server
         mbedtls
         heap

@@ -13,7 +13,7 @@ The owner presses "Add device" in FlowSynt and gets a code such as `WDJB-MJHT`.
 They type it on the device's Wi-Fi page. The device sends it once it is online:
 
 ```json
-{"code": "WDJB-MJHT", "board": "ES3C28P", "firmware": "0.2.0"}
+{"code": "WDJB-MJHT", "board": "ES3C28P (ESP32-S3)", "firmware": "0.2.0"}
 ```
 
 | Answer | Meaning | What the device does |
@@ -69,6 +69,7 @@ breaking the other.
 | `type` | Fields | When |
 |---|---|---|
 | `hello_ack` | `device_id`, `name` (the FlowBot's) | First, once connected |
+| `voice` | `max_seconds`: how long the owner may speak into the device, at most 60. 0: speaking is off | Next, and when the owner changes it. The latest one counts, and only for this connection |
 | `agent.state` | `state`, `text` | Next, and each time it changes |
 | `notification` | `id`, `kind` (`finished`, `partial`, `failed`), `text` | When a task ends, after the `agent.state` that says so. The device shows it until the next state or a touch; `finished` for eight seconds at most |
 | `error` | `code` (`bad_message`, `unknown_type`, `unsupported_version`) | After a message it did not take. The connection stays open |
@@ -95,14 +96,49 @@ its usual growing waits.
 A message is at most 1,024 bytes. `board` and `firmware` have 1 to 40 characters of
 printable ASCII, also when pairing.
 
+## Speak: `POST /api/devices/voice`
+
+The device shows its microphone button only after a `voice` message with `max_seconds`
+above 0. When that gets less during a recording, the recording gets no longer than that.
+Each recording is sent once, one at a time. FlowSynt takes at most 10 a minute.
+
+| Header | |
+|---|---|
+| `Authorization` | `Bearer <key>` |
+| `Content-Type` | `audio/wav`: 16 kHz, mono, 16 bit, with a header of exactly 44 bytes |
+| `Content-Length` | At most 44 + `max_seconds` x 32,000. No chunked upload |
+| `X-Recording-Age-Ms` | Whole milliseconds since the recording began, taken when the connection is open, right before the headers are sent |
+
+FlowSynt writes the words down and gives them to the FlowBot. The device gets no text back:
+
+| Answer | The device says |
+|---|---|
+| 200 `{"result": "sent"}` | Nothing: the FlowBot's state shows it |
+| 200 `{"result": "not_started"}` | Look in FlowSynt |
+| 200 `{"result": "nothing_heard"}` | I heard nothing |
+| 400 `{"result": "bad_recording"}`, or 413 | That did not work |
+| 401 `{"error"}` | Removed. It deletes the key, if that is still its key |
+| 403 `{"result": "off"}` | Speaking is off in FlowSynt |
+| 409 `{"result": "busy"}` | Still writing down the last one |
+| 409 `{"result": "stopped"}` | The FlowBot is stopped |
+| 429 `{"result": "limit"}` | Limit reached, try later |
+| 502 or 503 `{"result": "failed"}`, and any other answer | That did not work. Look in FlowSynt |
+| No answer within 125 seconds | Look in FlowSynt |
+| No connection | Not sent. Try again |
+
+- Only a 401 ends the key.
+- The answer can come before everything is sent. The device then stops sending.
+- A recording is never sent again by itself, never saved, and erased after the answer.
+
 ## What a device never does
 
 - **It never approves.** It shows that the FlowBot waits. The owner decides on the
   website, in Telegram or in Slack: anyone can touch a device.
-- **It never says what the FlowBot should do.**
+- **It never says by itself what the FlowBot should do.** It only passes on what someone says
+  while they hold or have locked its microphone button, and only while the owner allows it.
 - **It never holds a FlowSynt sign-in, or a key of a model provider.** Its own key
-  only shows the state, until the owner removes the device.
+  only shows the state and hands in recordings, until the owner removes the device.
 
 ## Later, not in v1
 
-Voice, and commands from the FlowBot to the device.
+Answers read aloud, and commands from the FlowBot to the device.

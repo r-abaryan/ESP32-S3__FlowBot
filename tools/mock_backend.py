@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for FlowSynt, for the simulator, the firmware and the tests (stdlib only).
 
-It answers the two addresses of docs/API.md and keeps everything in memory. It is not
+It answers the three addresses of docs/API.md and keeps everything in memory. It is not
 FlowSynt: give it no real Wi-Fi name, key or code.
 
 Run:  python3 tools/mock_backend.py [--port 8765] [--host 127.0.0.1]
@@ -11,6 +11,8 @@ What the owner or the FlowBot would do is asked at addresses that FlowSynt does 
   POST /mock/code                               a new pairing code
   POST /mock/state   {"state", "text"}          what the face shows
   POST /mock/notify  {"kind", "text"}           a notice
+  POST /mock/voice   {"max_seconds"}            speaking on, or off with 0
+  POST /mock/answer  {"status", "body"}         the answer to the next recordings
   POST /mock/drop                               the connection breaks; the device stays paired
   POST /mock/remove                             the owner removes the device
 """
@@ -38,11 +40,19 @@ REMOVED = 4401
 REPLACED = 4409
 #: Far above the longest message of protocol v1, which has under 200 characters.
 MAX_MESSAGE_BYTES = 1024
+WAV_HEADER, WAV_SECOND = 44, 32000
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 TEXT, CLOSE, PING, PONG = 0x1, 0x8, 0x9, 0xA
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 LABEL = re.compile(r"[ -~]{1,40}")
+
+
+def is_wav(data):
+    """One second is 16,000 samples of 16 bit, after a header of exactly 44 bytes."""
+    size = len(data) - WAV_HEADER
+    return size >= 0 and size % 2 == 0 and data[:WAV_HEADER] == b"RIFF" + struct.pack("<I", size + 36) + b"WAVEfmt " \
+        + struct.pack("<IHHIIHH", 16, 1, 1, 16000, WAV_SECOND, 2, 16) + b"data" + struct.pack("<I", size)
 
 
 def label(value):
@@ -160,6 +170,9 @@ class FlowSynt:
         self.device_id = None
         self.connection = None
         self.state = {"state": "idle", "text": "Ready"}
+        self.max_seconds = 0    # how long the owner lets one speak; 0: off
+        self.voice_answer = (200, {"result": "sent"})
+        self.recordings = []    # (bytes, age in ms) of each good one, not its sound
         self.received = []      # the device's messages, for the tests
         self.moved = []         # for each pairing, whether it came with the present key
 
@@ -202,6 +215,7 @@ class FlowSynt:
         if replaced:
             replaced.close(REPLACED)
         connection.send("hello_ack", device_id=self.device_id, name=NAME)
+        connection.send("voice", max_seconds=self.max_seconds)
         connection.send("agent.state", **state)
 
     def disconnected(self, connection):
@@ -217,6 +231,24 @@ class FlowSynt:
             connection = self.connection
         if changed and connection:
             connection.send("agent.state", state=state, text=text)
+
+    def let_speak(self, max_seconds):
+        with self.lock:
+            self.max_seconds, connection = max_seconds, self.connection
+        if connection:
+            connection.send("voice", max_seconds=max_seconds)
+
+    def refuse_voice(self, headers):
+        """The answer that needs no sound, or None."""
+        if not self.owns(headers.get("Authorization", "")):
+            return 401, {"error": "This device is not paired."}
+        if not self.max_seconds:
+            return 403, {"result": "off"}
+        age, size = headers.get("X-Recording-Age-Ms", ""), headers.get("Content-Length", "")
+        if not re.fullmatch("[0-9]+", age) or not re.fullmatch("[0-9]+", size) \
+                or int(size) > WAV_HEADER + self.max_seconds * WAV_SECOND:
+            return 400, {"result": "bad_recording"}
+        return None
 
     def remove(self):
         with self.lock:
@@ -276,7 +308,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.connect()
         return self.answer(404, {"error": "Not found"})
 
+    def voice(self):
+        refused = self.flowsynt.refuse_voice(self.headers)
+        if refused:
+            self.close_connection = True  # the rest of the sound is not read
+            return self.answer(*refused)
+        sound = self.rfile.read(int(self.headers["Content-Length"]))
+        if not is_wav(sound):
+            return self.answer(400, {"result": "bad_recording"})
+        self.flowsynt.recordings.append((len(sound), int(self.headers["X-Recording-Age-Ms"])))
+        return self.answer(*self.flowsynt.voice_answer)
+
     def do_POST(self):
+        if self.path == "/api/devices/voice":
+            return self.voice()
         body = self.body()
         if body is None:
             return self.answer(400, {"error": "Send a JSON object."})
@@ -287,6 +332,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(201, {"code": flowsynt.new_code()})
         if self.path == "/mock/state":
             flowsynt.show(body["state"], body["text"])
+        elif self.path == "/mock/voice":
+            flowsynt.let_speak(body["max_seconds"])
+        elif self.path == "/mock/answer":
+            flowsynt.voice_answer = body["status"], body["body"]
         elif self.path == "/mock/notify":
             if flowsynt.connection:
                 flowsynt.connection.send("notification", id=uuid.uuid4().hex, kind=body["kind"], text=body["text"])

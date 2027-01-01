@@ -144,8 +144,9 @@ class Socket:
         return struct.unpack(">H", payload[:2])[0] if opcode == 0x8 else None
 
     def opened(self):
-        """Its two first messages."""
-        return self.message(), self.message()
+        """hello_ack and the state. The message about speaking, in between, is in `voice`."""
+        hello, self.voice = self.message(), self.message()
+        return hello, self.message()
 
     def close(self):
         self.sock.close()

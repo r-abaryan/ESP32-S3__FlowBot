@@ -17,6 +17,7 @@ extern "C" {
 
 #define FB_PATH_PAIR    "/api/devices/pair"
 #define FB_PATH_CONNECT "/api/devices/connect"
+#define FB_PATH_VOICE   "/api/devices/voice"
 
 /* From the device. */
 #define FB_MSG_HELLO         "hello"
@@ -25,6 +26,7 @@ extern "C" {
 #define FB_MSG_HELLO_ACK     "hello_ack"
 #define FB_MSG_AGENT_STATE   "agent.state"
 #define FB_MSG_NOTIFICATION  "notification"
+#define FB_MSG_VOICE         "voice"
 #define FB_MSG_ERROR         "error"
 
 /* The owner removed the device: it forgets its key. */

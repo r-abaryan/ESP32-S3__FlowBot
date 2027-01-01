@@ -26,3 +26,6 @@ firmware/managed_components/
 
 # Pinned LVGL sources (fetched+hash-verified at configure; see third_party/)
 third_party/lvgl-src/
+
+# Our plans stay on this computer
+docs/plans/

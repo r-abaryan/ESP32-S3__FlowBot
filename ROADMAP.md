@@ -22,10 +22,14 @@
 - [x] The board with the real FlowSynt
 - [x] FlowSynt sends notices (the button was dropped by FlowSynt and removed here)
 
-## 4. Voice — later
+## 4. Voice — in work
 - [x] Push-to-talk simulation (hold button/Space → listening), speaking mouth from audio level + built-in cadence
 - [x] Voice core: buffering, playback and interruption, tested on a computer. The firmware does not use it yet
-- [ ] Voice in the protocol: the audio format and how a turn starts
+- [x] Microphone and its button on the board: hold to speak, let go to send, slide left to cancel, slide up to go on without the finger. Hidden until FlowSynt says that speaking is on
+- [x] Sending the recording, and what the screen says about each answer (`docs/API.md`)
+- [x] Voice with the real FlowSynt (`STATUS.md`)
+- [x] Voice in the protocol: the audio format and how a turn starts
+- [x] The voice messages in `schemas/`
 
 ## 5. Security & reliability
 - [x] One key per device, sent only over TLS, forgotten when the owner removes the device

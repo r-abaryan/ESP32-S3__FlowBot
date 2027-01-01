@@ -15,6 +15,10 @@
 #include "flowbot/device_client.h"
 #include "flowbot/provisioning.h"
 
+#ifndef FB_BACKEND_URL
+#define FB_BACKEND_URL "https://api.flowsynt.com"
+#endif
+
 typedef enum {
     FB_NET_WIFI_UP = 1,
     FB_NET_WIFI_DOWN,
@@ -28,6 +32,7 @@ typedef enum {
     FB_NET_SEARCH,      /* look for Wi-Fi */
     FB_NET_SEARCHED,    /* the radio has looked */
     FB_NET_OPEN_PAGE,   /* set it up with a phone instead */
+    FB_NET_KEY_REFUSED, /* key_number: FlowSynt answered 401 to this key */
 } fb_net_event_kind_t;
 
 typedef struct {
@@ -35,6 +40,7 @@ typedef struct {
     uint32_t connection; /* which one: events of an ended one are dropped */
     int http_status;
     int close_code;
+    uint32_t key_number;
     char *text;
     struct {
         char ssid[FB_WIFI_SSID_MAX];
@@ -49,5 +55,8 @@ typedef struct {
 void fb_net_start(QueueHandle_t app_events, bool on_screen);
 /* False when the event could not be taken. Never waits long. */
 bool fb_net_post(const fb_net_event_t *event);
+/* Copies the present key, for any task. Returns its number, which another key
+ * never has, or 0 when there is none. */
+uint32_t fb_net_key(char key[FB_CLIENT_KEY_MAX]);
 
 #endif

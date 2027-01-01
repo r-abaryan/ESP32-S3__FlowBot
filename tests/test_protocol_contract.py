@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import struct
 import sys
 
 from device_peer import CONNECT, ROOT, Server, Socket, check, finish
@@ -55,6 +56,8 @@ def examples():
         for value in EXAMPLES[name]["invalid"]:
             value = value["send"] if name == "fromDevice" else value
             check(not fits(value, named(name)), f"{name} refuses {json.dumps(value)}")
+    for value in EXAMPLES["voiceResponse"]["valid"]:
+        check(fits(value, named("voiceResponse")), f"voiceResponse takes {json.dumps(value)}")
     for name in ("fromFlowSynt", "fromDevice"):
         shown = {value["type"] for value in EXAMPLES[name]["valid"]}
         check(shown == types_of(name), f"every message of {name} has an example")
@@ -76,6 +79,7 @@ def messages(server, device):
     check(connection.status == 101, "the key opens a connection")
     hello, state = connection.opened()
     check(fits(hello, named("fromFlowSynt")) and hello["device_id"] == device["device_id"], "hello_ack comes first and names the device")
+    check(connection.voice == {"v": 1, "type": "voice", "max_seconds": 0}, "then whether one may speak")
     check(state == {"v": 1, "type": "agent.state", "state": "idle", "text": "Ready"}, "the state as it is now comes next")
 
     for value in EXAMPLES["fromDevice"]["invalid"]:
@@ -94,6 +98,31 @@ def messages(server, device):
     server.request("POST", "/mock/notify", {"kind": "failed", "text": "Failed"})
     check(connection.message()["type"] == "notification", "a result is told")
     return connection
+
+
+def recording(size):
+    return b"RIFF" + struct.pack("<I", size + 36) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16) \
+        + b"data" + struct.pack("<I", size) + bytes(size)
+
+
+def speaking(server, device, connection):
+    def say(body=recording(3200), key=device["key"], **changes):
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "audio/wav", "X-Recording-Age-Ms": "1200", **changes}
+        return server.request("POST", "/api/devices/voice", body, {name: value for name, value in headers.items() if value})
+
+    bad = (400, {"result": "bad_recording"})
+    check(say() == (403, {"result": "off"}), "speaking is off until the owner switches it on")
+    server.request("POST", "/mock/voice", {"max_seconds": 2})
+    check(connection.message() == {"v": 1, "type": "voice", "max_seconds": 2}, "a change is told on the open connection")
+    check(say() == (200, {"result": "sent"}) and server.flowsynt.recordings == [(3244, 1200)], "a recording is taken")
+    check(say(recording(64000))[0] == 200, "as long as allowed")
+    check(say(recording(64002)) == bad, "but no longer")
+    check(say(**{"X-Recording-Age-Ms": None}) == bad and say(**{"X-Recording-Age-Ms": "-1"}) == bad, "not without its age")
+    check(say(recording(3200)[:-2]) == bad and say(b"RIFF") == bad, "nor with a header that is not true")
+    check(say(key="wrong")[0] == 401, "nor from a device that is not paired")
+    for value in EXAMPLES["voiceResponse"]["valid"]:
+        server.request("POST", "/mock/answer", value)
+        check(say() == (value["status"], value["body"]), f"the stand-in can answer {json.dumps(value)}")
 
 
 def lifetime(server, device, connection):
@@ -137,7 +166,9 @@ def main():
     examples()
     with Server() as server:
         device = pairing(server)
-        lifetime(server, device, messages(server, device))
+        connection = messages(server, device)
+        speaking(server, device, connection)
+        lifetime(server, device, connection)
         attempts(server)
     return finish("protocol_contract")
 

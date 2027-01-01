@@ -89,7 +89,9 @@ static bool skip_value(js_t *j){
 
 /* Parse one object level; if key matches, capture string/number/bool
  * value into out (for numbers/bools the literal text). seen[] guards
- * duplicate keys at this level. Returns 1 found, 0 absent, -1 malformed. */
+ * duplicate keys at this level. Returns FOUND or FOUND_NUMBER, 0 absent,
+ * -1 malformed. */
+enum { FOUND = 1, FOUND_NUMBER = 2 };
 static int scan_object(js_t *j, const char *want, char *out, size_t cap){
     ws(j); if(j->p>=j->end||*j->p!='{') return -1;
     j->depth++; j->p++; ws(j);
@@ -117,12 +119,12 @@ static int scan_object(js_t *j, const char *want, char *out, size_t cap){
                 result=1;
             } else if(j->p<j->end&&(*j->p=='t'||*j->p=='f')){
                 const char *s=j->p; if(!skip_value(j)){j->depth--;return -1;}
-                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap)c=cap-1; memcpy(out,s,c); out[c]='\0'; }
+                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap){j->depth--;return -1;} memcpy(out,s,c); out[c]='\0'; }
                 result=1;
             } else if(j->p<j->end&&(*j->p=='-'||(*j->p>='0'&&*j->p<='9'))){
                 const char *s=j->p; if(!skip_value(j)){j->depth--;return -1;}
-                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap)c=cap-1; memcpy(out,s,c); out[c]='\0'; }
-                result=1;
+                if(out&&cap){ size_t c=(size_t)(j->p-s); if(c>=cap){j->depth--;return -1;} memcpy(out,s,c); out[c]='\0'; }
+                result=FOUND_NUMBER;
             } else if(!skip_value(j)){ j->depth--; return -1; }
         } else if(!skip_value(j)){ j->depth--; return -1; }
         ws(j);
@@ -140,10 +142,10 @@ bool fb_json_validate(const char *json){
 }
 
 /* path: dot-separated keys, depth <= FB_JSON_MAX_DEPTH; final component
- * is the string/number/bool field. Returns false on absent/mistyped/
- * malformed/truncated. */
-bool fb_json_get(const char *json, const char *path, char *out, size_t cap){
-    if(!json||!path||!out||cap==0) return false;
+ * is the string/number/bool field. Returns 0 on absent/mistyped/
+ * malformed/truncated, or else what it found. */
+static int find(const char *json, const char *path, char *out, size_t cap){
+    if(!json||!path||!out||cap==0) return 0;
     /* Split path into components. */
     char keys[FB_JSON_MAX_DEPTH][96]; int nk=0;
     const char *p=path;
@@ -189,9 +191,20 @@ bool fb_json_get(const char *json, const char *path, char *out, size_t cap){
     }
     js_t fin=j;
     int r=scan_object(&fin, keys[nk-1], out, cap);
-    if(r!=1) return false;
+    if(r<=0) return 0;
     /* No end-pointer check here: for nested paths `fin` stops at the
      * inner object's close (outer closes remain). Whole-document
      * well-formedness was already enforced above. */
-    return true; /* scan_object already enforced fit-or-fail */
+    return r; /* scan_object already enforced fit-or-fail */
+}
+
+bool fb_json_get(const char *json, const char *path, char *out, size_t cap){
+    return find(json,path,out,cap)>0;
+}
+
+bool fb_json_get_count(const char *json, const char *path, uint32_t *out){
+    char digits[10]; uint32_t n=0;
+    if(find(json,path,digits,sizeof(digits))!=FOUND_NUMBER) return false;
+    for(const char *d=digits;*d;d++){ if(*d<'0'||*d>'9') return false; n=n*10+(uint32_t)(*d-'0'); }
+    *out=n; return true;
 }

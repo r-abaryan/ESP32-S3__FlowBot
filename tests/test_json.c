@@ -13,6 +13,7 @@ int main(void) {
     CHECK(!fb_json_get("{\"a\":1,\"a\":2}", "a", out, sizeof(out)), "duplicate key");
     CHECK(!fb_json_get("{\"a\":\"unterminated}", "a", out, sizeof(out)), "unterminated");
     CHECK(!fb_json_get("{\"a\":\"toolongvalue\"}", "a", out, 4), "never cut");
+    CHECK(!fb_json_get("{\"a\":123456}", "a", out, 4) && !fb_json_get("{\"a\":true}", "a", out, 4), "nor is a number, or true");
     CHECK(!fb_json_get("{\"a\":{\"b\":1}}", "a.b.c", out, sizeof(out)), "path through a number");
     CHECK(!fb_json_validate("{\"a\":1} trailing"), "trailing text");
     CHECK(!fb_json_validate("{\"a\":}"), "malformed");

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "check.h"
+#include "flowbot/board_es3c28p.h"
 #include "flowbot/device_client.h"
 
 #define MINUTE_MS 60000u
@@ -70,7 +71,7 @@ static void start(fb_client_t *client) {
     };
     memset(&net, 0, sizeof(net));
     memset(&last, 0, sizeof(last));
-    fb_client_init(client, "https://example.test", "ES3C28P", "0.2.0",
+    fb_client_init(client, "https://example.test", FB_BOARD_NAME, "0.2.0",
                    &platform, on_event, NULL);
 }
 
@@ -96,7 +97,7 @@ static void test_pairing(void) {
     CHECK(client.link == FB_LINK_CONNECTING, "a code is on its way");
     fb_client_step(&client, 0);
     CHECK(strcmp(net.url, "https://example.test/api/devices/pair") == 0, "the address to pair");
-    CHECK(strcmp(net.body, "{\"code\":\"wdjb-\\\"mjht\",\"board\":\"ES3C28P\",\"firmware\":\"0.2.0\"}") == 0,
+    CHECK(strcmp(net.body, "{\"code\":\"wdjb-\\\"mjht\",\"board\":\"ES3C28P (ESP32-S3)\",\"firmware\":\"0.2.0\"}") == 0,
           "what it sends to pair, escaped");
     CHECK(strcmp(net.pair_key, "none") == 0, "a new device has no key to send");
     CHECK(strcmp(net.saved_key, "key-1") == 0, "the key is kept");
@@ -278,7 +279,7 @@ static void test_messages(void) {
     start(&client);
     client.battery = 87;
     go_online(&client, 0);
-    CHECK(strcmp(net.sent, "{\"v\":1,\"type\":\"hello\",\"board\":\"ES3C28P\",\"firmware\":\"0.2.0\",\"battery\":87}") == 0,
+    CHECK(strcmp(net.sent, "{\"v\":1,\"type\":\"hello\",\"board\":\"ES3C28P (ESP32-S3)\",\"firmware\":\"0.2.0\",\"battery\":87}") == 0,
           "it says what it is");
     CHECK(last.link == FB_LINK_ONLINE && strcmp(last.text, "Weather bot") == 0, "online, with the FlowBot's name");
 
@@ -453,7 +454,61 @@ static void test_hostile_messages(void) {
           "a message that is nested too deep is not read, however well it is formed");
 }
 
+static void test_voice(void) {
+    fb_client_t client;
+    start(&client);
+    fb_client_restore(&client, "device-1", "key-1");
+    fb_client_step(&client, 0);
+    fb_client_opened(&client, 0);
+    events = 0;
+    fb_client_received(&client, "{\"v\":1,\"type\":\"voice\",\"max_seconds\":60}", 0);
+    CHECK(events == 0, "nothing counts before hello_ack");
+    fb_client_received(&client, HELLO_ACK, 0);
+    fb_client_received(&client, "{\"v\":1,\"type\":\"voice\",\"max_seconds\":60}", 0);
+    CHECK(last.kind == FB_CLIENT_EV_VOICE && last.max_seconds == 60, "speaking is on, for a minute");
+    fb_client_received(&client, "{\"v\":1,\"type\":\"voice\",\"max_seconds\":30,\"later\":true}", 0);
+    CHECK(last.max_seconds == 30, "or for less");
+    fb_client_received(&client, "{\"v\":1,\"type\":\"voice\",\"max_seconds\":0}", 0);
+    CHECK(last.max_seconds == 0, "and off");
+    static const char *const none[] = {"", ",\"max_seconds\":-1", ",\"max_seconds\":1.5", ",\"max_seconds\":null",
+                                       ",\"max_seconds\":true", ",\"max_seconds\":\"\"", ",\"max_seconds\":\"60\"", ",\"max_seconds\":99999999999"};
+    events = 0;
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
+        char message[96];
+        snprintf(message, sizeof(message), "{\"v\":1,\"type\":\"voice\"%s}", none[i]);
+        fb_client_received(&client, message, 0);
+    }
+    CHECK(events == 0, "one without a usable number changes nothing");
+}
+
+static void test_key_refused(void) {
+    fb_client_t client;
+    start(&client);
+    go_online(&client, 0);
+    net.saves = net.closes = 0;
+    fb_client_key_refused(&client);
+    CHECK(net.closes == 1 && net.saves == 1 && !client.key[0], "a key refused elsewhere ends the connection and is forgotten");
+    CHECK(last.link == FB_LINK_UNPAIRED && last.unpaired == FB_UNPAIRED_REMOVED, "it says that it was removed");
+    fb_client_closed(&client, 0, 4401, 1);
+    fb_client_key_refused(&client);
+    CHECK(net.saves == 1, "once");
+}
+
+/* FlowSynt refuses any other name, and it goes into the JSON as it is. */
+static void test_board_name(void) {
+    const char *name = FB_BOARD_NAME;
+    size_t length = strlen(name);
+    CHECK(length >= 1 && length <= 40, "the board's name has 1 to 40 characters");
+    bool plain = true;
+    for (size_t i = 0; i < length; i++)
+        plain = plain && name[i] >= ' ' && name[i] <= '~' && name[i] != '"' && name[i] != '\\';
+    CHECK(plain, "the board's name is printable ASCII that needs no escaping");
+}
+
 int main(void) {
+    test_board_name();
+    test_voice();
+    test_key_refused();
     test_pairing();
     test_refused_codes();
     test_pairing_again();

@@ -65,6 +65,7 @@ typedef enum {
     FB_CLIENT_EV_LINK = 1, /* link, unpaired; online: text is the FlowBot's name */
     FB_CLIENT_EV_STATE,    /* state, text */
     FB_CLIENT_EV_NOTICE,   /* notice, text */
+    FB_CLIENT_EV_VOICE,    /* max_seconds */
 } fb_client_event_kind_t;
 
 typedef struct {
@@ -73,6 +74,7 @@ typedef struct {
     fb_unpaired_t unpaired;
     fb_state_t state;
     fb_notice_t notice;
+    uint32_t max_seconds; /* how long one may speak; 0: speaking is off */
     char text[FB_CLIENT_NAME_MAX];
 } fb_client_event_t;
 
@@ -126,6 +128,10 @@ void fb_client_received(fb_client_t *client, const char *text, uint64_t now_ms);
  * there was none. close_code: from FlowSynt's close frame, or 0. */
 void fb_client_closed(fb_client_t *client, int http_status, int close_code,
                       uint64_t now_ms);
+
+/* FlowSynt answered 401 elsewhere to the key that the client has now: the
+ * owner removed the device. */
+void fb_client_key_refused(fb_client_t *client);
 
 #ifdef __cplusplus
 }
